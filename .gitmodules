@@ -1,0 +1,3 @@
+[submodule "docs/internal"]
+	path = docs/internal
+	url = https://github.com/aaf1974/StreamZip_Internal.git
