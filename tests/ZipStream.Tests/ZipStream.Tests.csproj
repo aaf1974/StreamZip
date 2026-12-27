@@ -18,6 +18,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\ZipStream\ZipStream.csproj" />
+    <ProjectReference Include="..\StubZipServer\StubZipServer.csproj" />
+    <ProjectReference Include="..\StubZipKestrelServer\StubZipKestrelServer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\fixtures\mvp\comment-64k.zip" Link="Fixtures\comment-64k.zip" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

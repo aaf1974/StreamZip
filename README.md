@@ -2,23 +2,38 @@
 
 [![.NET Build & Test](https://github.com/aaf1974/streamzip/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aaf1974/streamzip/actions/workflows/ci.yml)
 
-Чтение удалённых ZIP/ZIP64 архивов через HTTP Range-запросы (.NET 8, только BCL).
+**English** | [Русский](README.ru.md)
 
-## Статус
+Reading remote ZIP/ZIP64 archives via HTTP Range requests (.NET 8, BCL only).
 
-В разработке. Итерация 1a: MVP транспорта.
+## Status
 
-## Документация
+In development. Iteration 1b: MVP corpus + `StubZipServer`
 
-- [Инженерный отчёт v3.0](docs/internal/ai-doc/research-v3.0.md) — исследование и обоснования.
-- [Дорожная карта](docs/internal/ai-doc/roadmap.md) - дорожная карта реализации (планирование, итерации)
-- [Спецификация](docs/internal/ai-doc/spec.md) — контракты и инварианты.
-- [Ограничения](docs/internal/ai-doc/constraints.md) — что библиотека не делает.
-- [Журнал итераций](docs/internal/ai-doc/iterations/) — история решений.
+## Installation
 
-## Сборка
+*(Coming soon)* The library will be available via NuGet once the MVP is completed.
 
-```bash
-dotnet build
-dotnet test
-```
+## Usage
+
+Code examples will be available in the [`samples/`](samples/) directory.
+
+## Documentation
+
+*Note: Internal documentation is currently written in Russian.*
+
+- [Engineering Report v3.0](docs/internal/ai-doc/research-v3.0.md) *(in Russian)* — research and rationale.
+- [Roadmap](docs/internal/ai-doc/roadmap.md) *(in Russian)* — implementation roadmap (planning, iterations).
+- [Specification](docs/internal/ai-doc/spec.md) *(in Russian)* — contracts and invariants.
+- [Constraints](docs/internal/ai-doc/constraints.md) *(in Russian)* — what the library does not do.
+- [Iteration Log](docs/internal/ai-doc/iterations/) *(in Russian)* — decision history.
+
+### Test fixtures
+
+MVP ZIP fixtures and instructions for generating and verifying them are
+documented in [tests/fixtures/README.md](tests/fixtures/README.md).
+
+## License
+
+This project is free and open-source software licensed under the [MIT License](LICENSE).
+

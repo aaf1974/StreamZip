@@ -1,8 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
-using ZipStream;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamContractTests
 {

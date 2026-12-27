@@ -1,4 +1,3 @@
-﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.14.36511.14
@@ -11,7 +10,13 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{6BF6CD18
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZipStream.Tests", "tests\ZipStream.Tests\ZipStream.Tests.csproj", "{F4E2AE47-6C02-42EC-84A7-3F901F4F32CB}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StubZipServer", "tests\StubZipServer\StubZipServer.csproj", "{B8E8B7D4-2A7C-4D56-9A10-2C9B72B8F4A1}"
+EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "fixtures", "fixtures", "{BA8AAF58-D157-4F8C-AFA8-99FDE2C355EA}"
+	ProjectSection(SolutionItems) = preProject
+		tests\fixtures\generate_mvp_fixtures.py = tests\fixtures\generate_mvp_fixtures.py
+		tests\fixtures\README.md = tests\fixtures\README.md
+	EndProjectSection
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Docs", "docs\Docs.csproj", "{718966AB-D840-C99F-BC8C-757012BE68AA}"
 EndProject
@@ -39,6 +44,17 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "workflows", "workflows", "{
 		.github\workflows\ci.yml = .github\workflows\ci.yml
 	EndProjectSection
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "mvp", "mvp", "{A14A0130-7402-47F4-89C2-C1AE0BE86A98}"
+	ProjectSection(SolutionItems) = preProject
+		tests\fixtures\mvp\comment-64k.zip = tests\fixtures\mvp\comment-64k.zip
+		tests\fixtures\mvp\manifest.json = tests\fixtures\mvp\manifest.json
+		tests\fixtures\mvp\ordinary-deflate.zip = tests\fixtures\mvp\ordinary-deflate.zip
+		tests\fixtures\mvp\ordinary-stored.zip = tests\fixtures\mvp\ordinary-stored.zip
+		tests\fixtures\mvp\zip64-synthetic.zip = tests\fixtures\mvp\zip64-synthetic.zip
+	EndProjectSection
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "StubZipKestrelServer", "tests\StubZipKestrelServer\StubZipKestrelServer.csproj", "{5AF641B6-7493-4FF2-B47A-FEEA1787ADC4}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -49,6 +65,10 @@ Global
 		{F4E2AE47-6C02-42EC-84A7-3F901F4F32CB}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{F4E2AE47-6C02-42EC-84A7-3F901F4F32CB}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{F4E2AE47-6C02-42EC-84A7-3F901F4F32CB}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B8E8B7D4-2A7C-4D56-9A10-2C9B72B8F4A1}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B8E8B7D4-2A7C-4D56-9A10-2C9B72B8F4A1}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B8E8B7D4-2A7C-4D56-9A10-2C9B72B8F4A1}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B8E8B7D4-2A7C-4D56-9A10-2C9B72B8F4A1}.Release|Any CPU.Build.0 = Release|Any CPU
 		{718966AB-D840-C99F-BC8C-757012BE68AA}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{718966AB-D840-C99F-BC8C-757012BE68AA}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{718966AB-D840-C99F-BC8C-757012BE68AA}.Release|Any CPU.ActiveCfg = Release|Any CPU
@@ -61,17 +81,24 @@ Global
 		{656D82D6-96A2-47B6-80C8-3F15CAB0FB02}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{656D82D6-96A2-47B6-80C8-3F15CAB0FB02}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{656D82D6-96A2-47B6-80C8-3F15CAB0FB02}.Release|Any CPU.Build.0 = Release|Any CPU
+		{5AF641B6-7493-4FF2-B47A-FEEA1787ADC4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{5AF641B6-7493-4FF2-B47A-FEEA1787ADC4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{5AF641B6-7493-4FF2-B47A-FEEA1787ADC4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{5AF641B6-7493-4FF2-B47A-FEEA1787ADC4}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{F4E2AE47-6C02-42EC-84A7-3F901F4F32CB} = {6BF6CD18-513C-4146-95E6-C8D4B4E65F9A}
+		{B8E8B7D4-2A7C-4D56-9A10-2C9B72B8F4A1} = {6BF6CD18-513C-4146-95E6-C8D4B4E65F9A}
 		{BA8AAF58-D157-4F8C-AFA8-99FDE2C355EA} = {6BF6CD18-513C-4146-95E6-C8D4B4E65F9A}
 		{718966AB-D840-C99F-BC8C-757012BE68AA} = {02EA681E-C7D8-13C7-8484-4AC65E1B71E8}
 		{703ED5AF-6CB5-4852-B456-D67C693D91C9} = {307F10EA-ABEA-4F57-8A21-CA301BCDD2ED}
 		{656D82D6-96A2-47B6-80C8-3F15CAB0FB02} = {8D3B29D0-3ED8-4D4A-831F-7380EA291A33}
 		{7272D28A-B3CE-4248-A895-52E493C2B3B3} = {C9684980-C648-4D7D-9847-B15A3886909C}
+		{A14A0130-7402-47F4-89C2-C1AE0BE86A98} = {BA8AAF58-D157-4F8C-AFA8-99FDE2C355EA}
+		{5AF641B6-7493-4FF2-B47A-FEEA1787ADC4} = {6BF6CD18-513C-4146-95E6-C8D4B4E65F9A}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {04014799-9083-4AA9-904C-F7DE57B81F4A}

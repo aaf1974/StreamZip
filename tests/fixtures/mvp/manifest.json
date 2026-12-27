@@ -1,0 +1,83 @@
+{
+  "formatVersion": 1,
+  "description": "ZipStream iteration 1b MVP ZIP fixtures. Offsets are zero-based and relative to archive start.",
+  "zip64SyntheticDisclaimer": "zip64-synthetic.zip has a small actual Deflate payload but declares an uncompressed size > 4 GiB. It is a transport/metadata test artifact, not an extractable archive.",
+  "archives": [
+    {
+      "file": "ordinary-stored.zip",
+      "archive_size": 199,
+      "entries": [
+        {
+          "name": "stored-entry.txt",
+          "method": "Stored",
+          "DataOffset": 46,
+          "CompressedSize": 69,
+          "UncompressedSize": 69,
+          "Crc32": "0x72FCFDCA",
+          "LocalHeaderOffset": 0
+        }
+      ],
+      "OffsetOfCD": 115,
+      "SizeOfCD": 62,
+      "comment_length": 0
+    },
+    {
+      "file": "ordinary-deflate.zip",
+      "archive_size": 185,
+      "entries": [
+        {
+          "name": "deflate-entry.txt",
+          "method": "Deflate",
+          "DataOffset": 47,
+          "CompressedSize": 53,
+          "UncompressedSize": 1248,
+          "Crc32": "0x04F04FCB",
+          "LocalHeaderOffset": 0
+        }
+      ],
+      "OffsetOfCD": 100,
+      "SizeOfCD": 63,
+      "comment_length": 0
+    },
+    {
+      "file": "comment-64k.zip",
+      "archive_size": 65715,
+      "entries": [
+        {
+          "name": "comment-entry.txt",
+          "method": "Stored",
+          "DataOffset": 47,
+          "CompressedSize": 48,
+          "UncompressedSize": 48,
+          "Crc32": "0xA5E86C35",
+          "LocalHeaderOffset": 0
+        }
+      ],
+      "OffsetOfCD": 95,
+      "SizeOfCD": 63,
+      "comment_length": 65535
+    },
+    {
+      "file": "zip64-synthetic.zip",
+      "archive_size": 291,
+      "synthetic": true,
+      "extractable": false,
+      "note": "Transport/metadata fixture only. Actual Deflate payload is small; ZIP64 metadata declares an uncompressed size > 4 GiB. CRC32 describes actual payload bytes. Do not test extraction.",
+      "entries": [
+        {
+          "name": "zip64-entry.txt",
+          "method": "Deflate",
+          "DataOffset": 65,
+          "CompressedSize": 47,
+          "UncompressedSize": 4294967419,
+          "ActualPayloadLength": 45,
+          "Crc32": "0x4E0E02F4",
+          "LocalHeaderOffset": 0
+        }
+      ],
+      "OffsetOfCD": 112,
+      "SizeOfCD": 81,
+      "Zip64EndOfCentralDirectoryOffset": 193
+    }
+  ]
+}
