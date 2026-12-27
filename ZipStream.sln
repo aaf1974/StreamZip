@@ -32,6 +32,13 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "samples", "samples", "{8D3B
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZipStream.Sample.Console", "samples\ZipStream.Sample.Console\ZipStream.Sample.Console.csproj", "{656D82D6-96A2-47B6-80C8-3F15CAB0FB02}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = ".github", ".github", "{C9684980-C648-4D7D-9847-B15A3886909C}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "workflows", "workflows", "{7272D28A-B3CE-4248-A895-52E493C2B3B3}"
+	ProjectSection(SolutionItems) = preProject
+		.github\workflows\ci.yml = .github\workflows\ci.yml
+	EndProjectSection
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -64,6 +71,7 @@ Global
 		{718966AB-D840-C99F-BC8C-757012BE68AA} = {02EA681E-C7D8-13C7-8484-4AC65E1B71E8}
 		{703ED5AF-6CB5-4852-B456-D67C693D91C9} = {307F10EA-ABEA-4F57-8A21-CA301BCDD2ED}
 		{656D82D6-96A2-47B6-80C8-3F15CAB0FB02} = {8D3B29D0-3ED8-4D4A-831F-7380EA291A33}
+		{7272D28A-B3CE-4248-A895-52E493C2B3B3} = {C9684980-C648-4D7D-9847-B15A3886909C}
 	EndGlobalSection
 	GlobalSection(ExtensibilityGlobals) = postSolution
 		SolutionGuid = {04014799-9083-4AA9-904C-F7DE57B81F4A}

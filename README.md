@@ -1,5 +1,7 @@
 # RemoteZipStream
 
+[![.NET Build & Test](https://github.com/aaf1974/streamzip/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aaf1974/streamzip/actions/workflows/ci.yml)
+
 Чтение удалённых ZIP/ZIP64 архивов через HTTP Range-запросы (.NET 8, только BCL).
 
 ## Статус
