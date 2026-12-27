@@ -172,7 +172,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     public async Task ReadAsync_ThrowsOnLastModifiedChange()
     {
         var date1 = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
-        var date2 = new DateTimeOffset(2025, 1, 2, 0, 0, 0, TimeSpan.Zero);
+        var date2 = date1.AddSeconds(1);
         var handler = new StubHttpMessageHandler((request, callNumber) =>
         {
             var response = callNumber == 1
@@ -248,6 +248,65 @@ public sealed class HttpRangeStreamReadAsyncTests
             Assert.Equal(
                 new RangeConditionHeaderValue(lastModified).ToString(),
                 ifRangeHeader);
+        }
+    }
+
+    [Fact(DisplayName = "ReadAsync accepts equivalent Last-Modified values with different UTC offsets")]
+    public async Task ReadAsync_AcceptsEquivalentLastModifiedValuesWithDifferentOffsets()
+    {
+        var date1 = new DateTimeOffset(2025, 1, 1, 2, 0, 0, TimeSpan.FromHours(2));
+        var date2 = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        {
+            var response = callNumber == 1
+                    ? CreatePartialResponse(8, 9, 10, [8, 9])
+                : CreatePartialResponse(0, 3, 10, [1, 2, 3, 4]);
+
+            response.Content.Headers.LastModified = callNumber == 1 ? date1 : date2;
+            return Task.FromResult(response);
+        });
+
+        using var client = new HttpClient(handler);
+        var (stream, _) = await CreateInitializedStreamAsync(client);
+
+        await using (stream)
+        {
+            var buffer = new byte[4];
+            var read = await stream.ReadAsync(buffer);
+
+            Assert.Equal(4, read);
+            Assert.Equal(new byte[] { 1, 2, 3, 4 }, buffer);
+        }
+    }
+
+    [Fact(DisplayName = "ReadAsync succeeds when Last-Modified is missing from a subsequent response")]
+    public async Task ReadAsync_DoesNotThrow_WhenLastModifiedIsMissingInResponse()
+    {
+        var lastModified = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        {
+            var response = callNumber == 1
+                    ? CreatePartialResponse(8, 9, 10, [8, 9])
+                : CreatePartialResponse(0, 3, 10, [1, 2, 3, 4]);
+
+            if (callNumber == 1)
+                response.Content.Headers.LastModified = lastModified;
+
+            return Task.FromResult(response);
+        });
+
+        using var client = new HttpClient(handler);
+        var (stream, _) = await CreateInitializedStreamAsync(client);
+
+        await using (stream)
+        {
+            var buffer = new byte[4];
+            var read = await stream.ReadAsync(buffer);
+
+            Assert.Equal(4, read);
+            Assert.Equal(new byte[] { 1, 2, 3, 4 }, buffer);
         }
     }
 

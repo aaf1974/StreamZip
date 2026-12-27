@@ -8,7 +8,7 @@ public sealed class HttpRangeStreamBoundaryTests
 {
     private static readonly Uri FileUri = new("https://example.test/archive.zip");
 
-    [Fact(DisplayName = "ReadAsync preserves the known Length and stops at EOF for a buffered fallback")]
+    [Fact(DisplayName = "ReadAsync preserves remote file metadata and stops at EOF for a buffered fallback")]
     public async Task ReadAsync_UsesKnownLength_AndStopsAtEofForFallback()
     {
         var handler = new StubHttpMessageHandler((_, _) =>
@@ -24,21 +24,22 @@ public sealed class HttpRangeStreamBoundaryTests
         await using (stream)
         {
             Assert.Equal(3, file.Length);
-            Assert.Equal(3, stream.Length);
+            Assert.Throws<NotSupportedException>(() => _ = stream.Length);
+            Assert.Throws<NotSupportedException>(() => _ = stream.Position);
 
             var buffer = new byte[8];
             var read = await stream.ReadAsync(buffer);
 
             Assert.Equal(3, read);
             Assert.Equal(new byte[] { 10, 20, 30 }, buffer[..3]);
-            Assert.Equal(3, stream.Position);
+            Assert.Throws<NotSupportedException>(() => _ = stream.Position);
             Assert.Equal(0, await stream.ReadAsync(buffer));
             Assert.Equal(1, handler.CallCount);
         }
     }
 
-    [Fact(DisplayName = "Length throws NotSupportedException when the remote length is unknown")]
-    public async Task Length_ThrowsNotSupportedException_WhenLengthIsUnknown()
+    [Fact(DisplayName = "Length and Position throw NotSupportedException when the remote length is unknown")]
+    public async Task LengthAndPosition_ThrowNotSupportedException_WhenLengthIsUnknown()
     {
         var handler = new StubHttpMessageHandler((_, _) =>
             Task.FromResult(CreatePartialResponse(8, 9, 10, [8, 9])));
@@ -51,6 +52,7 @@ public sealed class HttpRangeStreamBoundaryTests
         {
             Assert.Null(file.Length);
             Assert.Throws<NotSupportedException>(() => _ = stream.Length);
+            Assert.Throws<NotSupportedException>(() => _ = stream.Position);
         }
     }
 
@@ -73,7 +75,7 @@ public sealed class HttpRangeStreamBoundaryTests
 
             Assert.Equal(6, read);
             Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6 }, buffer);
-            Assert.Equal(6, stream.Position);
+            Assert.Throws<NotSupportedException>(() => _ = stream.Position);
             Assert.Equal(2, handler.CallCount);
         }
     }
@@ -81,8 +83,24 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "ReadAsync returns zero for an empty destination without sending another request")]
     public async Task ReadAsync_ReturnsZeroForEmptyDestination_WithoutRequest()
     {
+        var requestCount = 0;
+
         var handler = new StubHttpMessageHandler((_, _) =>
-            Task.FromResult(CreatePartialResponse(8, 9, 10, [8, 9])));
+        {
+            var currentRequest = Interlocked.Increment(ref requestCount);
+
+            return Task.FromResult(currentRequest switch
+            {
+                // Initial suffix request: bytes 8-9.
+                1 => CreatePartialResponse(8, 9, 10, [8, 9]),
+
+                // Sequential read from position 0: bytes 0-1.
+                2 => CreatePartialResponse(0, 1, 10, [0, 1]),
+
+                _ => throw new InvalidOperationException(
+                    $"Unexpected HTTP request number: {currentRequest}.")
+            });
+        });
 
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
@@ -92,7 +110,14 @@ public sealed class HttpRangeStreamBoundaryTests
         {
             Assert.Equal(0, await stream.ReadAsync(Memory<byte>.Empty));
             Assert.Equal(1, handler.CallCount);
-            Assert.Equal(0, stream.Position);
+
+            // An empty destination must not advance the internal sequential position.
+            var buffer = new byte[2];
+            Assert.Equal(2, await stream.ReadAsync(buffer));
+            Assert.Equal(new byte[] { 0, 1 }, buffer);
+            Assert.Equal(2, handler.CallCount);
+
+            Assert.Throws<NotSupportedException>(() => _ = stream.Position);
         }
     }
 
@@ -196,6 +221,23 @@ public sealed class HttpRangeStreamBoundaryTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             HttpRangeStream.CreateAsync(
                 client, FileUri, new RemoteZipOptions { MaxBufferLength = 0 }));
+
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    [Fact(DisplayName = "CreateAsync rejects MaxBufferLength greater than Int32.MaxValue before making an HTTP request")]
+    public async Task CreateAsync_RejectsMaxBufferLengthExceedingIntMaxValue()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+
+        using var client = new HttpClient(handler);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            HttpRangeStream.CreateAsync(
+                client,
+                FileUri,
+                new RemoteZipOptions { MaxBufferLength = (long)int.MaxValue + 1 }));
 
         Assert.Equal(0, handler.CallCount);
     }

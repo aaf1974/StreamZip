@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 
@@ -8,7 +9,10 @@ namespace ZipStream;
 /// </summary>
 public sealed class HttpRangeStream : Stream, IAsyncDisposable
 {
-    private static readonly TimeSpan[] RetryDelays =
+    private const int FallbackReadBufferSize = 81920;
+
+    // Progressive backoff: увеличивающиеся интервалы между повторными запросами.
+    private static readonly TimeSpan[] DefaultRetryDelays =
     [
         TimeSpan.FromMilliseconds(200),
         TimeSpan.FromMilliseconds(500),
@@ -18,6 +22,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     private byte[] _initialRangeBuffer;
     private readonly long _initialRangeStart;
     private byte[]? _fallbackBuffer;
+    private int _fallbackLength;
     private readonly long? _length;
     private readonly string? _etag;
     private readonly DateTimeOffset? _lastModified;
@@ -35,6 +40,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         byte[] initialRangeBuffer,
         long initialRangeStart,
         byte[]? fallbackBuffer,
+        int fallbackLength,
         IRemoteFile metadata)
     {
         _client = client;
@@ -43,6 +49,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         _initialRangeBuffer = initialRangeBuffer;
         _initialRangeStart = initialRangeStart;
         _fallbackBuffer = fallbackBuffer;
+        _fallbackLength = fallbackLength;
         _length = metadata.Length;
         _etag = metadata.ETag;
         _lastModified = metadata.LastModified;
@@ -58,7 +65,10 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     internal RemoteZipOptions Options => _options;
     internal ReadOnlyMemory<byte> InitialRangeCache => _initialRangeBuffer;
     internal long InitialRangeStart => _initialRangeStart;
-    internal ReadOnlyMemory<byte> FallbackCache => _fallbackBuffer ?? ReadOnlyMemory<byte>.Empty;
+    internal ReadOnlyMemory<byte> FallbackCache =>
+        _fallbackBuffer is null
+            ? ReadOnlyMemory<byte>.Empty
+            : new ReadOnlyMemory<byte>(_fallbackBuffer, 0, _fallbackLength);
 
     /// <summary>
     /// Creates and initializes a remote stream using the initial suffix Range request.
@@ -94,6 +104,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 cancellationToken, timeoutCts.Token);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            // A null start with a non-null end produces the suffix range "bytes=-N".
             request.Headers.Range = new RangeHeaderValue(from: null, to: options.TailSize);
             request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("identity"));
 
@@ -154,11 +165,11 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 if (response.StatusCode == HttpStatusCode.OK)
                 {
                     var metadata = CreateRemoteFile(response, downloadedWholeFile: true);
-                    var fallback = await ReadFallbackBodyAsync(
+                    var (fallback, fallbackLength) = await ReadFallbackBodyAsync(
                         response, options.MaxBufferLength, linkedCts.Token).ConfigureAwait(false);
 
                     var stream = new HttpRangeStream(
-                        client, uri, options, Array.Empty<byte>(), 0, fallback, metadata);
+                        client, uri, options, Array.Empty<byte>(), 0, fallback, fallbackLength, metadata);
                     return (stream, metadata);
                 }
 
@@ -185,7 +196,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
                     var metadata = CreateRemoteFile(response, downloadedWholeFile: false);
                     var stream = new HttpRangeStream(
-                        client, uri, options, tail, contentRange.From.Value, fallbackBuffer: null, metadata: metadata);
+                        client, uri, options, tail, contentRange.From.Value, fallbackBuffer: null, fallbackLength: 0, metadata: metadata);
                     return (stream, metadata);
                 }
 
@@ -232,10 +243,17 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(options.MaxRetries));
         if (options.MaxBufferLength <= 0)
             throw new ArgumentOutOfRangeException(nameof(options.MaxBufferLength));
+        if (options.MaxBufferLength > int.MaxValue)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options.MaxBufferLength),
+                options.MaxBufferLength,
+                $"MaxBufferLength cannot exceed {int.MaxValue} bytes.");
+        }
     }
 
     private static TimeSpan GetRetryDelay(int attempt) =>
-        RetryDelays[Math.Min(attempt, RetryDelays.Length - 1)];
+        DefaultRetryDelays[Math.Min(attempt, DefaultRetryDelays.Length - 1)];
 
     private static void ValidateInitialContentRange(ContentRangeHeaderValue? contentRange)
     {
@@ -282,7 +300,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             downloadedWholeFile);
     }
 
-    private static async Task<byte[]> ReadFallbackBodyAsync(
+    private static async Task<(byte[] Buffer, int Length)> ReadFallbackBodyAsync(
         HttpResponseMessage response,
         long maxBufferLength,
         CancellationToken cancellationToken)
@@ -296,10 +314,12 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken)
             .ConfigureAwait(false);
-        using var destination = new MemoryStream(
-            declaredLength is > 0 and <= int.MaxValue ? (int)declaredLength.Value : 0);
+        var initialCapacity = declaredLength is > 0 and <= int.MaxValue
+            ? (int)declaredLength.Value
+            : 0;
+        using var destination = new MemoryStream(initialCapacity);
 
-        var buffer = new byte[81920];
+        var buffer = new byte[FallbackReadBufferSize];
         while (true)
         {
             var read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
@@ -316,7 +336,8 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 .ConfigureAwait(false);
         }
 
-        return destination.ToArray();
+        destination.TryGetBuffer(out var segment);
+        return (segment.Array!, checked((int)destination.Length));
     }
 
     private sealed record RemoteFile(
@@ -336,17 +357,20 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
     /// <summary>Gets the length of the stream, when known.</summary>
     public override long Length =>
-        _length ?? throw new NotSupportedException("The remote file length is unknown.");
+        throw new NotSupportedException("The remote stream does not support seeking.");
 
-    /// <summary>Gets the current sequential position.</summary>
+    /// <summary>Gets or sets the current position.</summary>
+    /// <exception cref="NotSupportedException">The remote stream does not support seeking.</exception>
     public override long Position
     {
-        get => _position;
+        get => throw new NotSupportedException("The remote stream does not support seeking.");
         set => throw new NotSupportedException("The remote stream does not support seeking.");
     }
 
-    /// <summary>Flushes the stream. Not supported.</summary>
-    public override void Flush() => throw new NotSupportedException();
+    /// <summary>Flushes the stream. This read-only stream has no buffered writes, so this is a no-op.</summary>
+    public override void Flush()
+    {
+    }
 
     /// <summary>Reads bytes synchronously. Not supported.</summary>
     public override int Read(byte[] buffer, int offset, int count) =>
@@ -365,7 +389,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
         if (_fallbackBuffer is not null)
         {
-            var fallbackCount = (int)Math.Min(buffer.Length, _fallbackBuffer.LongLength - _position);
+            var fallbackCount = (int)Math.Min(buffer.Length, _fallbackLength - _position);
             if (fallbackCount <= 0)
                 return 0;
 
@@ -408,6 +432,9 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
             if (_initialRangeBuffer.Length > 0 && _position >= cacheEnd)
             {
+                Debug.Assert(
+                    _position == cacheEnd,
+                    "Sequential reading must not advance beyond the end of the initial suffix cache.");
                 _eof = true;
                 break;
             }
@@ -598,12 +625,28 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 $"The remote ETag changed from '{_etag}' to '{response.Headers.ETag}'.");
         }
 
-        if (_etag is null && _lastModified is DateTimeOffset expectedLastModified
-            && response.Content.Headers.LastModified != expectedLastModified)
+        var actualLastModified = response.Content.Headers.LastModified;
+
+        if (_etag is null
+            && _lastModified is DateTimeOffset expectedLastModified
+            && actualLastModified is DateTimeOffset actual
+            && TruncateToSeconds(actual) != TruncateToSeconds(expectedLastModified))
         {
             throw new RemoteFileChangedException(
-                $"The remote Last-Modified value changed from '{expectedLastModified:O}' to '{response.Content.Headers.LastModified:O}'.");
+                $"The remote Last-Modified value changed from '{expectedLastModified:O}' to '{actual:O}'.");
         }
+    }
+
+    private static DateTimeOffset TruncateToSeconds(DateTimeOffset value)
+    {
+        return new DateTimeOffset(
+            value.Year,
+            value.Month,
+            value.Day,
+            value.Hour,
+            value.Minute,
+            value.Second,
+            value.Offset);
     }
 
     private static void ValidateReadContentRange(
@@ -637,7 +680,8 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
     private readonly record struct RangeReadResult(int BytesRead, bool EndOfFile);
 
-    /// <summary>Reads bytes asynchronously into an array.</summary>
+    /// <summary>Reads bytes asynchronously into an array segment.</summary>
+    /// <remarks>Intentionally delegates to <see cref="Stream.ReadAsync(byte[], int, int, CancellationToken)"/>'s base implementation, which dispatches to the overridden memory-based overload.</remarks>
     public override Task<int> ReadAsync(
         byte[] buffer,
         int offset,
@@ -657,6 +701,10 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         throw new NotSupportedException();
 
     /// <summary>Asynchronously releases stream resources.</summary>
+    /// <remarks>
+    /// This method is not guaranteed to be thread-safe with respect to <see cref="ReadAsync(Memory{byte}, CancellationToken)"/>.
+    /// Callers must not invoke disposal concurrently with reads unless they provide external synchronization.
+    /// </remarks>
     public override ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposeState, 1) == 0)
@@ -679,6 +727,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                     Array.Clear(fallbackBuffer);
 
                 _fallbackBuffer = null;
+                _fallbackLength = 0;
             }
         }
 

@@ -124,7 +124,12 @@ public sealed class HttpRangeStreamContractTests
         using var client = new HttpClient(handler);
 
         await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(client, FileUri, new RemoteZipOptions { TailSize = 128 }));
+            HttpRangeStream.CreateAsync(
+                client,
+                FileUri,
+                new RemoteZipOptions { TailSize = 128, MaxRetries = 2 }));
+
+        Assert.Equal(1, handler.CallCount);
     }
 
     [Fact(DisplayName = "ReadAsync rejects a 206 response whose Content-Range starts at the wrong offset")]
@@ -142,6 +147,31 @@ public sealed class HttpRangeStreamContractTests
         {
             await Assert.ThrowsAsync<InvalidDataException>(async () =>
                 await stream.ReadAsync(new byte[4]));
+        }
+    }
+
+    [Fact(DisplayName = "ReadAsync does not retry when the 206 Content-Range is invalid")]
+    public async Task ReadAsync_DoesNotRetry_WhenContentRangeIsInvalid()
+    {
+        var handler = new StubHttpMessageHandler((_, callNumber) =>
+            Task.FromResult(callNumber == 1
+                ? CreatePartialResponse(8, 9, 10, [8, 9])
+                : CreatePartialResponse(1, 4, 10, [1, 2, 3, 4])));
+
+        using var client = new HttpClient(handler);
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client,
+            FileUri,
+            new RemoteZipOptions { TailSize = 128, MaxRetries = 2 });
+
+        await using (stream)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(async () =>
+                await stream.ReadAsync(new byte[4]));
+
+            // One suffix request during initialization and one invalid Range response.
+            // The invalid protocol response must not be retried.
+            Assert.Equal(2, handler.CallCount);
         }
     }
 

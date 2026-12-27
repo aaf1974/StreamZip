@@ -1,6 +1,10 @@
 namespace ZipStream;
 
 /// <summary>Configures HTTP transport behavior and bounded fallback buffering.</summary>
+/// <remarks>
+/// Option values are validated when <see cref="HttpRangeStream.CreateAsync"/> is called;
+/// constructing or initializing this object does not perform validation.
+/// </remarks>
 public sealed class RemoteZipOptions
 {
     /// <summary>Gets the requested suffix range size. Defaults to 128 KiB.</summary>
@@ -12,6 +16,6 @@ public sealed class RemoteZipOptions
     /// <summary>Gets the maximum number of retries. Defaults to three.</summary>
     public int MaxRetries { get; init; } = 3;
 
-    /// <summary>Gets the maximum permitted fallback buffer size. Defaults to 1 GiB.</summary>
+    /// <summary>Gets the maximum permitted fallback buffer size (greater than zero and no greater than <see cref="int.MaxValue"/>). Defaults to 1 GiB.</summary>
     public long MaxBufferLength { get; init; } = 1_073_741_824;
 }
