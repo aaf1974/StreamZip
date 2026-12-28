@@ -21,6 +21,8 @@ public sealed class KestrelZipServer : IAsyncDisposable
     private int _truncateNextRangeResponseTo = -1;
     private long _delayNextRequestTicks;
     private int _nextStatusCode;
+    private readonly TaskCompletionSource _firstRequestReceived =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private KestrelZipServer(WebApplication app, byte[] content)
     {
@@ -31,6 +33,9 @@ public sealed class KestrelZipServer : IAsyncDisposable
     public Uri Address { get; private set; } = null!;
     public int Requests => Volatile.Read(ref _requests);
     public long BytesServed => Interlocked.Read(ref _bytesServed);
+
+    /// <summary>Completes when the server begins handling its first HTTP request.</summary>
+    public Task FirstRequestReceived => _firstRequestReceived.Task;
 
     public static async Task<KestrelZipServer> StartAsync(
         byte[] content,
@@ -91,10 +96,19 @@ public sealed class KestrelZipServer : IAsyncDisposable
         Interlocked.Exchange(ref _nextStatusCode, (int)statusCode);
     }
 
+    /// <summary>
+    /// Handles one HTTP request. If-Range is intentionally compared only with this
+    /// server's strong ETag: weak ETags (W/"...") and HTTP dates (Last-Modified)
+    /// do not match and therefore cause a full 200 response. This follows RFC 7233,
+    /// which does not permit weak entity-tags for If-Range; HttpRangeStream tests
+    /// send a strong ETag.
+    /// </summary>
     private async Task HandleRequestAsync(HttpContext context)
     {
         Interlocked.Increment(ref _requests);
+        _firstRequestReceived.TrySetResult();
 
+        var truncateTo = Interlocked.Exchange(ref _truncateNextRangeResponseTo, -1);
         var delayTicks = Interlocked.Exchange(ref _delayNextRequestTicks, 0);
         if (delayTicks > 0)
             await Task.Delay(TimeSpan.FromTicks(delayTicks), context.RequestAborted).ConfigureAwait(false);
@@ -134,7 +148,6 @@ public sealed class KestrelZipServer : IAsyncDisposable
         context.Response.Headers["Content-Range"] = $"bytes {start}-{end}/{_content.LongLength}";
         context.Response.ContentLength = expectedLength;
 
-        var truncateTo = Interlocked.Exchange(ref _truncateNextRangeResponseTo, -1);
         var bytesToWrite = truncateTo < 0 ? expectedLength : Math.Min(expectedLength, truncateTo);
         if (bytesToWrite > 0)
         {
@@ -160,6 +173,14 @@ public sealed class KestrelZipServer : IAsyncDisposable
         Interlocked.Add(ref _bytesServed, _content.Length);
     }
 
+    /// <summary>
+    /// Parses a single byte range. Only single-range requests are supported.
+    /// Multi-range requests (a range value containing ',') return <see langword="false"/>
+    /// and are answered with 416. RFC 7233 permits a server to ignore a multi-range
+    /// request and return 200 with the full body, or to reject it with 416; this test
+    /// server deliberately chooses 416 to make the unsupported case explicit.
+    /// A zero-length suffix range (bytes=-) is also invalid and results in 416.
+    /// </summary>
     private static bool TryParseRange(string value, long length, out long start, out long end)
     {
         start = 0;

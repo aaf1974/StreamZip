@@ -55,8 +55,8 @@ public sealed class HttpRangeStreamFailureIntegrationTests
             Assert.Equal(4, read);
             Assert.Equal(FileBytes[..4], destination);
             Assert.Equal(3, server.Requests);
-            Assert.Equal("bytes=0-3", server.HeaderLog[1].Headers.Range?.ToString());
-            Assert.Equal("bytes=2-3", server.HeaderLog[2].Headers.Range?.ToString());
+            Assert.Equal("bytes=0-3", server.HeaderLog[1].Range);
+            Assert.Equal("bytes=2-3", server.HeaderLog[2].Range);
             Assert.Equal(8, server.BytesServed); // Initial suffix + truncated response + retry remainder.
         }
     }
@@ -72,22 +72,24 @@ public sealed class HttpRangeStreamFailureIntegrationTests
             new RemoteZipOptions
             {
                 TailSize = 4,
-                ReadTimeout = TimeSpan.FromMilliseconds(100),
+                ReadTimeout = TimeSpan.FromMilliseconds(300),
                 MaxRetries = 1
             });
 
         await using (stream)
         {
-            server.SimulateNextRequestDelay(TimeSpan.FromSeconds(1));
+            server.SimulateNextRequestDelay(TimeSpan.FromSeconds(5));
             var destination = new byte[4];
 
             var read = await stream.ReadAsync(destination);
 
             Assert.Equal(4, read);
             Assert.Equal(FileBytes[..4], destination);
+
+            // 1 initial suffix request + 1 timed-out attempt + 1 retry.
             Assert.Equal(3, server.Requests);
-            Assert.Equal("bytes=0-3", server.HeaderLog[1].Headers.Range?.ToString());
-            Assert.Equal("bytes=0-3", server.HeaderLog[2].Headers.Range?.ToString());
+            Assert.Equal("bytes=0-3", server.HeaderLog[1].Range);
+            Assert.Equal("bytes=0-3", server.HeaderLog[2].Range);
         }
     }
 
@@ -102,7 +104,7 @@ public sealed class HttpRangeStreamFailureIntegrationTests
             new RemoteZipOptions
             {
                 TailSize = 4,
-                ReadTimeout = TimeSpan.FromMilliseconds(100),
+                ReadTimeout = TimeSpan.FromMilliseconds(300),
                 MaxRetries = 1
             });
 
@@ -114,10 +116,10 @@ public sealed class HttpRangeStreamFailureIntegrationTests
             await Assert.ThrowsAsync<TimeoutException>(async () =>
                 await stream.ReadAsync(destination));
 
-            Assert.Equal(Enumerable.Repeat((byte)0xCC, 4), destination);
+            Assert.Equal(new byte[] { 0xCC, 0xCC, 0xCC, 0xCC }, destination);
             Assert.Equal(3, server.Requests);
-            Assert.Equal("bytes=0-3", server.HeaderLog[1].Headers.Range?.ToString());
-            Assert.Equal("bytes=0-3", server.HeaderLog[2].Headers.Range?.ToString());
+            Assert.Equal("bytes=0-3", server.HeaderLog[1].Range);
+            Assert.Equal("bytes=0-3", server.HeaderLog[2].Range);
         }
     }
 
@@ -159,10 +161,10 @@ public sealed class HttpRangeStreamFailureIntegrationTests
             Assert.Equal(0, await stream.ReadAsync(destination));
             Assert.Equal(0, await stream.ReadAsync(new byte[4]));
 
-            Assert.Equal(Enumerable.Repeat((byte)0xCC, 4), destination);
+            Assert.Equal(new byte[] { 0xCC, 0xCC, 0xCC, 0xCC }, destination);
             Assert.Equal(3, server.Requests);
-            Assert.Equal("bytes=4-7", server.HeaderLog[2].Headers.Range?.ToString());
-            Assert.Equal(file.ETag, server.HeaderLog[2].Headers.IfRange?.EntityTag?.ToString());
+            Assert.Equal("bytes=4-7", server.HeaderLog[2].Range);
+            Assert.Equal(file.ETag, server.HeaderLog[2].IfRange);
         }
     }
 
@@ -185,11 +187,11 @@ public sealed class HttpRangeStreamFailureIntegrationTests
                 await stream.ReadAsync(destination));
 
             Assert.Equal(HttpStatusCode.InternalServerError, exception.StatusCode);
-            Assert.Equal(Enumerable.Repeat((byte)0xCC, 4), destination);
+            Assert.Equal(new byte[] { 0xCC, 0xCC, 0xCC, 0xCC }, destination);
             Assert.Equal(3, server.Requests);
-            Assert.Equal("bytes=0-3", server.HeaderLog[1].Headers.Range?.ToString());
-            Assert.Equal("bytes=0-3", server.HeaderLog[2].Headers.Range?.ToString());
-            Assert.Equal(file.ETag, server.HeaderLog[2].Headers.IfRange?.EntityTag?.ToString());
+            Assert.Equal("bytes=0-3", server.HeaderLog[1].Range);
+            Assert.Equal("bytes=0-3", server.HeaderLog[2].Range);
+            Assert.Equal(file.ETag, server.HeaderLog[2].IfRange);
         }
     }
 }

@@ -23,7 +23,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="..\fixtures\mvp\comment-64k.zip" Link="Fixtures\comment-64k.zip" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\fixtures\mvp\*" Link="Fixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

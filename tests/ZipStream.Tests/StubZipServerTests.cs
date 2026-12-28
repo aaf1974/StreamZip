@@ -117,6 +117,25 @@ public sealed class StubZipServerTests
         Assert.Equal(FileBytes.Length + 2, server.BytesServed);
     }
 
+    [Fact(DisplayName = "StubZipServer returns 416 for a zero-length suffix range")]
+    public async Task SendAsync_ZeroLengthSuffixRange_Returns416()
+    {
+        using var server = new StubZipServer(FileBytes);
+        using var client = new HttpClient(server);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            "https://example.test/file.zip");
+
+        Assert.True(request.Headers.TryAddWithoutValidation("Range", "bytes=-"));
+
+        using var response = await client.SendAsync(request);
+        var body = await response.Content.ReadAsByteArrayAsync();
+
+        Assert.Equal(HttpStatusCode.RequestedRangeNotSatisfiable, response.StatusCode);
+        Assert.Empty(body);
+        Assert.Equal(0, server.BytesServed);
+    }
+
     private static HttpRequestMessage CreateRangeRequest()
     {
         var request = new HttpRequestMessage(HttpMethod.Get, "https://example.test/file.zip");

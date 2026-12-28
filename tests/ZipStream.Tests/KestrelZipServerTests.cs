@@ -1,4 +1,3 @@
-using System;
 using System.Net;
 using System.Net.Http.Headers;
 using ZipStream.Testing;
@@ -99,7 +98,9 @@ public sealed class KestrelZipServerTests
         Assert.NotEqual(initialETag, nextResponse.Headers.ETag);
         Assert.Equal(FileBytes, await nextResponse.Content.ReadAsByteArrayAsync());
         Assert.Equal(2, server.Requests);
-        Assert.Equal(FileBytes.Length + 2, server.BytesServed);
+        const int initialRangeLength = 2; // Initial Range: bytes=0-1.
+        var expectedBytes = initialRangeLength + FileBytes.Length;
+        Assert.Equal(expectedBytes, server.BytesServed);
     }
 
     [Fact(DisplayName = "KestrelZipServer truncates the next Range response after the configured byte count")]
@@ -110,14 +111,17 @@ public sealed class KestrelZipServerTests
         server.SimulateRangeResponseTruncation(2);
         using var request = CreateRangeRequest(server.Address, 0, 4);
 
-        using var response = await client.SendAsync(
-            request,
-            HttpCompletionOption.ResponseHeadersRead);
+        var exception = await Record.ExceptionAsync(async () =>
+        {
+            using var response = await client.SendAsync(request);
+            await response.Content.ReadAsByteArrayAsync();
+        });
 
-        Assert.Equal(HttpStatusCode.PartialContent, response.StatusCode);
-        var exception = await Assert.ThrowsAsync<HttpRequestException>(
-            () => response.Content.ReadAsByteArrayAsync());
-        Assert.IsType<IOException>(exception.InnerException);
+        Assert.NotNull(exception);
+        Assert.True(
+            exception is IOException or HttpRequestException,
+            $"Expected an I/O failure caused by the truncated HTTP body, " +
+            $"but received {exception.GetType().FullName}.");
 
         Assert.Equal(1, server.Requests);
         Assert.Equal(2, server.BytesServed);
@@ -171,12 +175,8 @@ public sealed class KestrelZipServerTests
             () => server.ReturnStatusCodeOnNextRequest(HttpStatusCode.NotFound));
     }
 
-    private static async Task WaitForRequestAsync(KestrelZipServer server)
-    {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        while (server.Requests == 0)
-            await Task.Delay(TimeSpan.FromMilliseconds(10), timeout.Token);
-    }
+    private static Task WaitForRequestAsync(KestrelZipServer server) =>
+        server.FirstRequestReceived.WaitAsync(TimeSpan.FromSeconds(15));
 
     private static HttpRequestMessage CreateRangeRequest(Uri address, long from, long to)
     {

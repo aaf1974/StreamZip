@@ -7,6 +7,9 @@ EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{307F10EA-ABEA-4F57-8A21-CA301BCDD2ED}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{6BF6CD18-513C-4146-95E6-C8D4B4E65F9A}"
+	ProjectSection(SolutionItems) = preProject
+		tests\README.md = tests\README.md
+	EndProjectSection
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZipStream.Tests", "tests\ZipStream.Tests\ZipStream.Tests.csproj", "{F4E2AE47-6C02-42EC-84A7-3F901F4F32CB}"
 EndProject

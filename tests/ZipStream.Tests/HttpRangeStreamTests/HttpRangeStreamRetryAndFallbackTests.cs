@@ -124,7 +124,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
             new RemoteZipOptions
             {
                 TailSize = 128,
-                ReadTimeout = TimeSpan.FromMilliseconds(50),
+                ReadTimeout = TimeSpan.FromMilliseconds(300),
                 MaxRetries = 1
             });
 

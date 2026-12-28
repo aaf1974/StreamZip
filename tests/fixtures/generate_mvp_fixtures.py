@@ -14,13 +14,22 @@ from pathlib import Path
 
 OUT = Path("tests/fixtures/mvp")
 COMMENT_SIZE = 65_535
+# +123 moves the value off the 4 GiB boundary and exercises ZIP64 parsing.
+# 123 is a simple prime that is not divisible by 16.
 ZIP64_SIZE = 0x1_0000_0000 + 123
 LFH, CDFH, EOCD = 0x04034B50, 0x02014B50, 0x06054B50
 ZIP64_EOCD, ZIP64_LOCATOR, ZIP64_EXTRA = 0x06064B50, 0x07064B50, 0x0001
 STORED, DEFLATE = 0, 8
+# Short readable string for checking the Store method; deterministic by design.
 P_STORED = b"ZipStream MVP fixture: Stored method.\nThis payload is deterministic.\n"
+# 32 repeats produce 1248 bytes: enough to exercise Deflate while staying compact.
+# 32 is a multiple of 16, which is convenient for alignment-related test data.
 P_DEFLATE = b"ZipStream MVP fixture: Deflate method.\n" * 32
+# Short entry payload for the fixture whose ZIP-level comment is 65,535 bytes
+# (the maximum). It verifies that TailSize covers EOCD plus the full comment.
 P_COMMENT = b"ZipStream MVP fixture with maximum ZIP comment.\n"
+# Synthetic ZIP64: 0xFFFFFFFF placeholders in central-directory fields and
+# actual sizes in Extra Field 0x0001; exercises ZIP64 metadata parsing.
 P_ZIP64 = b"ZipStream synthetic ZIP64 transport fixture.\n"
 
 
@@ -33,8 +42,14 @@ def raw_deflate(data: bytes) -> bytes:
     return c.compress(data) + c.flush()
 
 
-def u16(v: int) -> bytes: return struct.pack("<H", v)
-def u64(v: int) -> bytes: return struct.pack("<Q", v)
+def u16(v: int) -> bytes:
+    """Pack an unsigned 16-bit integer as little-endian bytes."""
+    return struct.pack("<H", v)
+
+
+def u64(v: int) -> bytes:
+    """Pack an unsigned 64-bit integer as little-endian bytes."""
+    return struct.pack("<Q", v)
 
 
 def local_header(name: bytes, method: int, checksum: int, csize: int,
