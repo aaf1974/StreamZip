@@ -44,6 +44,12 @@ public sealed class StubZipServer : HttpMessageHandler
     /// <summary>Gets or sets whether 206 responses expose Content-Range. Defaults to <see langword="true"/>.</summary>
     public bool ExposeContentRange { get; set; } = true;
 
+    /// <summary>Gets or sets whether responses expose an ETag. Defaults to <see langword="true"/>.</summary>
+    public bool ExposeETag { get; set; } = true;
+
+    /// <summary>Gets or sets the Last-Modified value returned with response content, when configured.</summary>
+    public DateTimeOffset? LastModified { get; set; }
+
     /// <summary>Gets the total number of requests received.</summary>
     public int Requests => Volatile.Read(ref _requests);
 
@@ -194,20 +200,23 @@ public sealed class StubZipServer : HttpMessageHandler
 
             byte[] body;
             int contentLength;
-            EntityTagHeaderValue etag;
+            EntityTagHeaderValue? etag;
             lock (_contentLock)
             {
                 body = new byte[count];
                 Buffer.BlockCopy(_content, checked((int)start), body, 0, count);
                 contentLength = _content.Length;
-                etag = CreateETag(_etagVersion);
+                etag = ExposeETag ? CreateETag(_etagVersion) : null;
             }
 
             var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
             {
                 Content = new ByteArrayContent(body)
             };
-            response.Headers.ETag = etag;
+            if (etag is not null)
+                response.Headers.ETag = etag;
+            if (LastModified is DateTimeOffset lastModified)
+                response.Content.Headers.LastModified = lastModified;
 
             if (ExposeContentRange)
                 response.Content.Headers.ContentRange = new ContentRangeHeaderValue(start, end, contentLength);
@@ -224,18 +233,22 @@ public sealed class StubZipServer : HttpMessageHandler
     private HttpResponseMessage CreateFullResponse()
     {
         byte[] body;
-        EntityTagHeaderValue etag;
+        EntityTagHeaderValue? etag;
         lock (_contentLock)
         {
             body = _content.ToArray();
-            etag = CreateETag(_etagVersion);
+            etag = ExposeETag ? CreateETag(_etagVersion) : null;
         }
 
         var response = new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new ByteArrayContent(body)
         };
-        response.Headers.ETag = etag;
+        if (etag is not null)
+            response.Headers.ETag = etag;
+        if (LastModified is DateTimeOffset lastModified)
+            response.Content.Headers.LastModified = lastModified;
+
         Interlocked.Add(ref _bytesServed, body.Length);
         return response;
     }
@@ -340,7 +353,12 @@ public sealed class StubZipServer : HttpMessageHandler
             new ContentRangeHeaderValue(_content.LongLength);
 
         lock (_contentLock)
-            response.Headers.ETag = CreateETag(_etagVersion);
+        {
+            if (ExposeETag)
+                response.Headers.ETag = CreateETag(_etagVersion);
+        }
+        if (LastModified is DateTimeOffset lastModified)
+            response.Content.Headers.LastModified = lastModified;
 
         return response;
     }

@@ -194,6 +194,24 @@ public sealed class HttpRangeStreamBoundaryTests
         Assert.Equal(0, handler.CallCount);
     }
 
+
+    [Fact(DisplayName = "CreateAsync rejects a ReadTimeout above the CancellationTokenSource maximum before HTTP")]
+    public async Task CreateAsync_RejectsReadTimeoutAboveCancellationTokenSourceMaximum()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
+
+        using var client = new HttpClient(handler);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            HttpRangeStream.CreateAsync(
+                client,
+                FileUri,
+                new RemoteZipOptions { ReadTimeout = TimeSpan.FromDays(60) }));
+
+        Assert.Equal(0, handler.CallCount);
+    }
+
     [Fact(DisplayName = "CreateAsync rejects a negative MaxRetries before making an HTTP request")]
     public async Task CreateAsync_RejectsNegativeMaxRetries()
     {

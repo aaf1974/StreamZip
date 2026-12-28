@@ -111,8 +111,8 @@ public sealed class HttpRangeStreamContractTests
         }
     }
 
-    [Fact(DisplayName = "CreateAsync rejects a 206 response without Content-Range")]
-    public async Task CreateAsync_ThrowsInvalidDataException_WhenContentRangeIsMissing()
+    [Fact(DisplayName = "CreateAsync accepts a 206 response without Content-Range")]
+    public async Task CreateAsync_AcceptsInitial206_WhenContentRangeIsMissing()
     {
         var handler = new StubHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent)
@@ -121,14 +121,17 @@ public sealed class HttpRangeStreamContractTests
             }));
 
         using var client = new HttpClient(handler);
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client,
+            FileUri,
+            new RemoteZipOptions { TailSize = 128, MaxRetries = 2 });
 
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(
-                client,
-                FileUri,
-                new RemoteZipOptions { TailSize = 128, MaxRetries = 2 }));
-
-        Assert.Equal(1, handler.CallCount);
+        await using (stream)
+        {
+            Assert.Equal(new byte[] { 1, 2, 3 }, stream.InitialRangeCache.ToArray());
+            Assert.Equal(-1, stream.InitialRangeStart);
+            Assert.Equal(1, handler.CallCount);
+        }
     }
 
     [Fact(DisplayName = "ReadAsync rejects a 206 response whose Content-Range starts at the wrong offset")]

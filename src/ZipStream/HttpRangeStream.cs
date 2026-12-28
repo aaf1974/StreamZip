@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
@@ -14,7 +15,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     /// <summary> Single source of truth for all SendAsync calls to stream responses without buffering the entire body.</summary>
     private const HttpCompletionOption ResponseCompletionOption = HttpCompletionOption.ResponseHeadersRead;
 
-    // Progressive backoff: увеличивающиеся интервалы между повторными запросами.
+    // Progressive backoff with increasing intervals between retry attempts.
     private static readonly TimeSpan[] DefaultRetryDelays =
     [
         TimeSpan.FromMilliseconds(200),
@@ -66,7 +67,17 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     internal HttpClient Client => _client;
     internal Uri RemoteUri => _uri;
     internal RemoteZipOptions Options => _options;
+    /// <summary>
+    /// Gets the bytes returned by the initial suffix request. When the initial 206 response
+    /// omits Content-Range, the buffer is retained for the ZIP parser but is not an
+    /// absolute-offset cache for this transport.
+    /// </summary>
     internal ReadOnlyMemory<byte> InitialRangeCache => _initialRangeBuffer;
+
+    /// <summary>
+    /// Gets the absolute start of <see cref="InitialRangeCache"/>, or -1 when the initial
+    /// 206 response omitted Content-Range and the start must be determined by the ZIP parser.
+    /// </summary>
     internal long InitialRangeStart => _initialRangeStart;
     internal ReadOnlyMemory<byte> FallbackCache =>
         _fallbackBuffer is null
@@ -75,7 +86,10 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
     /// <summary>
     /// Creates and initializes a remote stream using the initial suffix Range request.
-    /// The response body is retained as the initial tail cache for subsequent sequential reads.
+    /// The response body is retained as the initial suffix buffer. Content-Range is optional
+    /// on the initial 206 response: if omitted (for example, because of CORS), the body is
+    /// preserved for the ZIP parser and its absolute starting offset remains unknown (-1).
+    /// The transport does not interpret that buffer as an absolute-offset cache in this mode.
     /// </summary>
     /// <param name="client">The caller-owned HTTP client. The stream uses
     /// <see cref="HttpCompletionOption.ResponseHeadersRead"/> explicitly for every request;
@@ -88,6 +102,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     /// <exception cref="ArgumentOutOfRangeException">An option contains an invalid value.</exception>
     /// <exception cref="InvalidDataException">The server returned an invalid Range response, an unsupported initial 416 response, or exceeded the fallback buffer limit.</exception>
     /// <exception cref="HttpRequestException">The server returned an unsuccessful status code or a request failed after retries.</exception>
+    /// <exception cref="TimeoutException">The initial request exceeded ReadTimeout on every allowed attempt.</exception>
     /// <exception cref="OperationCanceledException">The caller canceled initialization.</exception>
     /// <remarks>
     /// The supplied <see cref="HttpClient"/> is not owned or disposed by this stream.
@@ -187,27 +202,67 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 if (response.StatusCode == HttpStatusCode.PartialContent)
                 {
                     var contentRange = response.Content.Headers.ContentRange;
-                    ValidateInitialContentRange(contentRange);
+                    var hasKnownInitialRangeStart = ValidateInitialContentRange(contentRange);
 
-                    var tail = await response.Content.ReadAsByteArrayAsync(linkedCts.Token)
-                        .ConfigureAwait(false);
+                    var declaredLength = response.Content.Headers.ContentLength;
 
-                    var expectedLength = contentRange!.To!.Value - contentRange.From!.Value + 1;
-                    if (expectedLength != tail.LongLength)
+                    if (declaredLength > options.TailSize)
                     {
                         throw new InvalidDataException(
-                            $"The initial Range response body contains {tail.LongLength} bytes, but Content-Range declares {expectedLength} bytes.");
+                            $"The initial Range response declares {declaredLength} bytes, exceeding TailSize ({options.TailSize}).");
+                    }
+                    await using var source = await response.Content
+                        .ReadAsStreamAsync(linkedCts.Token).ConfigureAwait(false);
+                    var tail = new byte[options.TailSize];
+                    var totalRead = 0;
+
+                    while (totalRead < tail.Length)
+                    {
+                        var read = await source.ReadAsync(
+                            tail.AsMemory(totalRead), linkedCts.Token).ConfigureAwait(false);
+                        if (read == 0)
+                            break;
+
+                        totalRead += read;
                     }
 
-                    if (tail.LongLength > options.TailSize)
+                    if (totalRead == tail.Length)
                     {
-                        throw new InvalidDataException(
-                            $"The initial Range response contains {tail.LongLength} bytes, exceeding TailSize ({options.TailSize}).");
+                        var probe = ArrayPool<byte>.Shared.Rent(1);
+                        try
+                        {
+                            var extra = await source.ReadAsync(
+                                probe.AsMemory(0, 1), linkedCts.Token).ConfigureAwait(false);
+
+                            if (extra > 0)
+                            {
+                                throw new InvalidDataException(
+                                    $"The initial Range response exceeds TailSize ({options.TailSize}).");
+                            }
+                        }
+                        finally
+                        {
+                            ArrayPool<byte>.Shared.Return(probe);
+                        }
+                    }
+
+                    if (totalRead != tail.Length)
+                        Array.Resize(ref tail, totalRead);
+
+                    if (hasKnownInitialRangeStart)
+                    {
+                        var expectedLength = contentRange!.To!.Value - contentRange.From!.Value + 1;
+                        if (expectedLength != tail.LongLength)
+                        {
+                            throw new InvalidDataException(
+                                $"The initial Range response body contains {tail.LongLength} bytes, but Content-Range declares {expectedLength} bytes.");
+                        }
                     }
 
                     var metadata = CreateRemoteFile(response, downloadedWholeFile: false);
+                    var initialRangeStart = hasKnownInitialRangeStart ? contentRange!.From!.Value : -1;
                     var stream = new HttpRangeStream(
-                        client, uri, options, tail, contentRange.From.Value, fallbackBuffer: null, fallbackLength: 0, metadata: metadata);
+                        client, uri, options, tail, initialRangeStart, fallbackBuffer: null, fallbackLength: 0, metadata: metadata);
                     return (stream, metadata);
                 }
 
@@ -248,8 +303,14 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     {
         if (options.TailSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(options.TailSize));
-        if (options.ReadTimeout <= TimeSpan.Zero)
-            throw new ArgumentOutOfRangeException(nameof(options.ReadTimeout));
+        if (options.ReadTimeout <= TimeSpan.Zero
+            || options.ReadTimeout.TotalMilliseconds > uint.MaxValue - 1)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options.ReadTimeout),
+                options.ReadTimeout,
+                "ReadTimeout must be positive and not exceed the CancellationTokenSource maximum.");
+        }
         if (options.MaxRetries < 0)
             throw new ArgumentOutOfRangeException(nameof(options.MaxRetries));
         if (options.MaxBufferLength <= 0)
@@ -266,15 +327,19 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     private static TimeSpan GetRetryDelay(int attempt) =>
         DefaultRetryDelays[Math.Min(attempt, DefaultRetryDelays.Length - 1)];
 
-    private static void ValidateInitialContentRange(ContentRangeHeaderValue? contentRange)
+    private static bool ValidateInitialContentRange(ContentRangeHeaderValue? contentRange)
     {
-        if (contentRange is null
-            || !string.Equals(contentRange.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
+        // Browsers may hide Content-Range from cross-origin responses. The initial
+        // suffix body is still useful to the ZIP parser, but its absolute offset is unknown.
+        if (contentRange is null)
+            return false;
+
+        if (!string.Equals(contentRange.Unit, "bytes", StringComparison.OrdinalIgnoreCase)
             || contentRange.From is null
             || contentRange.To is null)
         {
             throw new InvalidDataException(
-                "The initial 206 response must contain a valid byte Content-Range header.");
+                "The initial 206 response contains an invalid byte Content-Range header.");
         }
 
         if (contentRange.From < 0 || contentRange.To < contentRange.From)
@@ -291,6 +356,8 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             throw new InvalidDataException(
                 "The initial suffix Content-Range does not end at the last byte of the remote file.");
         }
+
+        return true;
     }
 
     private static IRemoteFile CreateRemoteFile(
@@ -347,8 +414,10 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 .ConfigureAwait(false);
         }
 
-        destination.TryGetBuffer(out var segment);
-        return (segment.Array!, checked((int)destination.Length));
+        if (!destination.TryGetBuffer(out var segment) || segment.Array is null)
+            throw new InvalidOperationException("Failed to obtain the fallback buffer.");
+
+        return (segment.Array, checked((int)destination.Length));
     }
 
     private sealed record RemoteFile(
@@ -388,6 +457,18 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         throw new NotSupportedException("Use ReadAsync for remote stream reads.");
 
     /// <summary>Reads bytes asynchronously.</summary>
+    /// <remarks>
+    /// An initial suffix buffer whose absolute start is unknown (the initial 206 response
+    /// omitted Content-Range) is retained for the ZIP parser and is not used as an
+    /// absolute-offset cache by this transport. A short 206 response (fewer bytes than
+    /// requested) is conservatively treated as EOF, including when the remote length is known.
+    /// If a network attempt fails after copying some bytes into the destination, the stream
+    /// position is not advanced for bytes from that incomplete attempt; a subsequent call
+    /// retries from the same position. Internal retries are idempotent. A successful read
+    /// returns the requested bytes unless EOF is reported by a short range or 416 response.
+    /// Exhausting MaxRetries because of ReadTimeout throws <see cref="TimeoutException"/>.
+    /// </remarks>
+    /// <exception cref="InvalidDataException">The server returned invalid range data or range arithmetic overflowed.</exception>
     public override async ValueTask<int> ReadAsync(
         Memory<byte> buffer,
         CancellationToken cancellationToken = default)
@@ -413,12 +494,11 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             return fallbackCount;
         }
 
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
         if (_eof || (_length is long knownLength && _position >= knownLength))
             return 0;
 
         var totalRead = 0;
+        var hasKnownInitialRangeStart = _initialRangeStart >= 0;
         while (totalRead < buffer.Length)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -431,8 +511,12 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             }
 
             var initialRangeBuffer = Volatile.Read(ref _initialRangeBuffer);
-            var cacheEnd = _initialRangeStart + initialRangeBuffer.LongLength;
-            if (initialRangeBuffer.Length > 0
+            
+            var cacheEnd = hasKnownInitialRangeStart
+                ? _initialRangeStart + initialRangeBuffer.LongLength
+                : -1;
+            if (hasKnownInitialRangeStart
+                && initialRangeBuffer.Length > 0
                 && _position >= _initialRangeStart
                 && _position < cacheEnd)
             {
@@ -449,7 +533,9 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 continue;
             }
 
-            if (initialRangeBuffer.Length > 0 && _position >= cacheEnd)
+            if (hasKnownInitialRangeStart
+                && initialRangeBuffer.Length > 0
+                && _position >= cacheEnd)
             {
                 Debug.Assert(
                     _position == cacheEnd,
@@ -459,7 +545,9 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             }
 
             var requestedCount = buffer.Length - totalRead;
-            if (initialRangeBuffer.Length > 0 && _position < _initialRangeStart)
+            if (hasKnownInitialRangeStart
+                && initialRangeBuffer.Length > 0
+                && _position < _initialRangeStart)
             {
                 requestedCount = (int)Math.Min(
                     requestedCount,
@@ -507,15 +595,30 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         CancellationToken cancellationToken)
     {
         var alreadyRead = 0;
+        var disposeToken = _disposeCts.Token;
 
         for (var attempt = 0; ; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var timeoutCts = new CancellationTokenSource(_options.ReadTimeout);
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken, timeoutCts.Token, _disposeCts.Token);
 
-            var from = checked(initialFrom + alreadyRead);
+            // One timeout and linked source per attempt: the timeout covers SendAsync and
+            // the complete response-body read, and is reset when a retry starts.
+            // CancellationTokenSource is IDisposable-only, so using is the correct form.
+            using var attemptTimeoutCts = new CancellationTokenSource(_options.ReadTimeout);
+            using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken, attemptTimeoutCts.Token, disposeToken);
+
+            long from;
+            try
+            {
+                from = checked(initialFrom + alreadyRead);
+            }
+            catch (OverflowException exception)
+            {
+                throw new InvalidDataException(
+                    "The requested HTTP Range start position overflowed.", exception);
+            }
+
             using var request = new HttpRequestMessage(HttpMethod.Get, _uri);
             request.Headers.Range = new RangeHeaderValue(from, requestedTo);
             request.Headers.AcceptEncoding.Add(new StringWithQualityHeaderValue("identity"));
@@ -537,7 +640,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 response = await _client.SendAsync(
                     request,
                     ResponseCompletionOption,
-                    linkedCts.Token).ConfigureAwait(false);
+                    attemptCts.Token).ConfigureAwait(false);
 
                 if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
                     return new RangeReadResult(alreadyRead, EndOfFile: true);
@@ -548,17 +651,18 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                         "The server returned 200 OK for a mid-session Range request. The remote file may have changed.");
                 }
 
-                if (response.StatusCode == HttpStatusCode.InternalServerError
-                    || response.StatusCode == HttpStatusCode.BadGateway
-                    || response.StatusCode == HttpStatusCode.ServiceUnavailable
-                    || response.StatusCode == HttpStatusCode.GatewayTimeout)
+                if (IsRetryableServerError(response.StatusCode))
                 {
+                    var statusCode = response.StatusCode;
+                    response.Dispose();
+                    response = null;
+
                     if (attempt >= _options.MaxRetries)
                     {
                         throw new HttpRequestException(
                             $"The server returned a retryable 5xx response after {attempt} retries.",
                             inner: null,
-                            statusCode: response.StatusCode);
+                            statusCode: statusCode);
                     }
 
                     await Task.Delay(GetRetryDelay(attempt), cancellationToken).ConfigureAwait(false);
@@ -574,35 +678,43 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
                 ValidateResponseEntityTag(response);
                 var contentRange = response.Content.Headers.ContentRange;
-                ValidateReadContentRange(contentRange, from, requestedTo);
+                if (contentRange is not null)
+                    ValidateReadContentRange(contentRange, from, requestedTo);
 
-                var declaredBytes = checked((int)(contentRange!.To!.Value - from + 1));
+                // When Content-Range is hidden by CORS, the requested byte count is the
+                // only available bound. A premature body end is still treated as a
+                // transport interruption and retried from the first unread byte.
+                var declaredBytes = contentRange is null
+                    ? checked((int)(requestedTo - from + 1))
+                    : checked((int)(contentRange.To!.Value - from + 1));
+
                 await using var source = await response.Content
-                    .ReadAsStreamAsync(linkedCts.Token).ConfigureAwait(false);
+                    .ReadAsStreamAsync(attemptCts.Token).ConfigureAwait(false);
 
                 while (attemptRead < declaredBytes)
                 {
                     var read = await source.ReadAsync(
                         destination.Slice(alreadyRead + attemptRead,
                             declaredBytes - attemptRead),
-                        linkedCts.Token).ConfigureAwait(false);
+                        attemptCts.Token).ConfigureAwait(false);
 
                     if (read == 0)
                     {
                         throw new IOException(
-                            "The Range response body ended before the number of bytes declared by Content-Range was read.");
+                            "The Range response body ended before the requested number of bytes was read.");
                     }
 
                     attemptRead += read;
                 }
 
                 alreadyRead += attemptRead;
-                var shortRange = contentRange.To!.Value < requestedTo;
+                var shortRange = contentRange is not null
+                    && contentRange.To!.Value < requestedTo;
                 return new RangeReadResult(alreadyRead, EndOfFile: shortRange);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested
-                                                       && !_disposeCts.IsCancellationRequested
-                                                       && timeoutCts.IsCancellationRequested)
+                                                       && !disposeToken.IsCancellationRequested
+                                                       && attemptTimeoutCts.IsCancellationRequested)
             {
                 alreadyRead += attemptRead;
                 if (attempt >= _options.MaxRetries)
@@ -615,6 +727,11 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             }
             catch (RemoteFileChangedException)
             {
+                throw;
+            }
+            catch (InvalidDataException)
+            {
+                // Invalid protocol data is not a transient transport failure.
                 throw;
             }
             catch (IOException) when (attempt < _options.MaxRetries)
@@ -635,13 +752,21 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         }
     }
 
+    private static bool IsRetryableServerError(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.InternalServerError
+            or HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable
+            or HttpStatusCode.GatewayTimeout;
+
     private void ValidateResponseEntityTag(HttpResponseMessage response)
     {
+        var actualETag = response.Headers.ETag?.ToString();
         if (_etag is not null
-            && !string.Equals(_etag, response.Headers.ETag?.ToString(), StringComparison.Ordinal))
+            && actualETag is not null
+            && !string.Equals(_etag, actualETag, StringComparison.Ordinal))
         {
             throw new RemoteFileChangedException(
-                $"The remote ETag changed from '{_etag}' to '{response.Headers.ETag}'.");
+                $"The remote ETag changed from '{_etag}' to '{actualETag}'.");
         }
 
         var actualLastModified = response.Content.Headers.LastModified;
@@ -656,17 +781,8 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         }
     }
 
-    private static DateTimeOffset TruncateToSeconds(DateTimeOffset value)
-    {
-        return new DateTimeOffset(
-            value.Year,
-            value.Month,
-            value.Day,
-            value.Hour,
-            value.Minute,
-            value.Second,
-            value.Offset);
-    }
+    private static DateTimeOffset TruncateToSeconds(DateTimeOffset value) =>
+        value.AddTicks(-(value.Ticks % TimeSpan.TicksPerSecond));
 
     private static void ValidateReadContentRange(
         ContentRangeHeaderValue? contentRange,

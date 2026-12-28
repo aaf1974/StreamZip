@@ -196,23 +196,30 @@ public sealed class HttpRangeStreamReadTests
             Assert.Equal(2, handler.Requests);
         }
     }
-
+    
     [Fact]
-    public async Task ReadAsync_ContentRangeMissing_ThrowsInvalidData()
+    public async Task ReadAsync_ContentRangeMissing_ReadsSuccessfully()
     {
         using var server = new StubZipServer(FileBytes);
         using var client = new HttpClient(server);
+
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client,
+            FileUri,
+            new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
-            // Keep Content-Range visible for CreateAsync's initial suffix response;
-            // hide it only for the subsequent ordinary 206 response.
+            // Keep Content-Range visible for the initial suffix response.
+            // Hide it only for the subsequent ordinary 206 response.
             server.ExposeContentRange = false;
 
-            await Assert.ThrowsAsync<InvalidDataException>(async () =>
-                _ = await stream.ReadAsync(new byte[4]));
+            var buffer = new byte[4];
+
+            var bytesRead = await stream.ReadAsync(buffer);
+
+            Assert.Equal(4, bytesRead);
+            Assert.Equal(FileBytes[..4], buffer);
             Assert.Equal(2, server.Requests);
         }
     }
@@ -271,8 +278,6 @@ public sealed class HttpRangeStreamReadTests
         await Assert.ThrowsAsync<ObjectDisposedException>(
             () => stream.ReadAsync(new byte[4].AsMemory()).AsTask());
     }
-
-
 
     private static HttpResponseMessage PartialResponse(
         long from,
