@@ -398,16 +398,22 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         if (buffer.Length == 0)
             return 0;
 
-        if (_fallbackBuffer is not null)
+        var fallbackLength = Volatile.Read(ref _fallbackLength);
+        var fallbackBuffer = Volatile.Read(ref _fallbackBuffer);
+
+        if (fallbackBuffer is not null)
         {
-            var fallbackCount = (int)Math.Min(buffer.Length, _fallbackLength - _position);
+            // 3. Используем ТОЛЬКО локальные переменные fallbackLength и fallbackBuffer
+            var fallbackCount = (int)Math.Min(buffer.Length, fallbackLength - _position);
             if (fallbackCount <= 0)
                 return 0;
 
-            _fallbackBuffer.AsMemory((int)_position, fallbackCount).CopyTo(buffer);
+            fallbackBuffer.AsMemory((int)_position, fallbackCount).CopyTo(buffer);
             _position += fallbackCount;
             return fallbackCount;
         }
+
+        ObjectDisposedException.ThrowIf(_disposed, this);
 
         if (_eof || (_length is long knownLength && _position >= knownLength))
             return 0;
@@ -415,6 +421,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         var totalRead = 0;
         while (totalRead < buffer.Length)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (_length is long length && _position >= length)
@@ -423,14 +430,15 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 break;
             }
 
-            var cacheEnd = _initialRangeStart + _initialRangeBuffer.LongLength;
-            if (_initialRangeBuffer.Length > 0
+            var initialRangeBuffer = Volatile.Read(ref _initialRangeBuffer);
+            var cacheEnd = _initialRangeStart + initialRangeBuffer.LongLength;
+            if (initialRangeBuffer.Length > 0
                 && _position >= _initialRangeStart
                 && _position < cacheEnd)
             {
                 var cacheOffset = checked((int)(_position - _initialRangeStart));
-                var cacheCount = Math.Min(buffer.Length - totalRead, _initialRangeBuffer.Length - cacheOffset);
-                _initialRangeBuffer.AsMemory(cacheOffset, cacheCount)
+                var cacheCount = Math.Min(buffer.Length - totalRead, initialRangeBuffer.Length - cacheOffset);
+                initialRangeBuffer.AsMemory(cacheOffset, cacheCount)
                     .CopyTo(buffer.Slice(totalRead, cacheCount));
                 _position += cacheCount;
                 totalRead += cacheCount;
@@ -441,7 +449,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 continue;
             }
 
-            if (_initialRangeBuffer.Length > 0 && _position >= cacheEnd)
+            if (initialRangeBuffer.Length > 0 && _position >= cacheEnd)
             {
                 Debug.Assert(
                     _position == cacheEnd,
@@ -451,7 +459,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             }
 
             var requestedCount = buffer.Length - totalRead;
-            if (_initialRangeBuffer.Length > 0 && _position < _initialRangeStart)
+            if (initialRangeBuffer.Length > 0 && _position < _initialRangeStart)
             {
                 requestedCount = (int)Math.Min(
                     requestedCount,
@@ -743,24 +751,27 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
     private void CleanupManagedResources()
     {
-            try
+        try
+        {
+            _disposeCts.Cancel();
+        }
+        finally
+        {
+            _disposeCts.Dispose();
+
+            var initialBuffer = Interlocked.Exchange(ref _initialRangeBuffer, Array.Empty<byte>());
+            if (initialBuffer.Length > 0)
             {
-                _disposeCts.Cancel();
+                Array.Clear(initialBuffer);
             }
-            finally
+
+            var fallbackBuffer = Interlocked.Exchange(ref _fallbackBuffer, null);
+            Interlocked.Exchange(ref _fallbackLength, 0);
+
+            if (fallbackBuffer is { Length: > 0 })
             {
-                _disposeCts.Dispose();
-
-                if (_initialRangeBuffer.Length > 0)
-                    Array.Clear(_initialRangeBuffer);
-
-                _initialRangeBuffer = Array.Empty<byte>();
-
-                if (_fallbackBuffer is { Length: > 0 } fallbackBuffer)
-                    Array.Clear(fallbackBuffer);
-
-                _fallbackBuffer = null;
-                _fallbackLength = 0;
+                Array.Clear(fallbackBuffer);
             }
+        }
     }
 }

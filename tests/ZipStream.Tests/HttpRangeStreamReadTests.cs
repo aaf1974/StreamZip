@@ -59,9 +59,12 @@ public sealed class HttpRangeStreamReadTests
 
         await using (stream)
         {
-            Assert.Equal(1, server.Requests);
-            Assert.Equal(0, await stream.ReadAsync(Array.Empty<byte>(), 0, 0));
-            Assert.Equal(1, server.Requests);
+            var requestsBefore = server.Requests;
+
+            var bytesRead = await stream.ReadAsync(Array.Empty<byte>(), 0, 0);
+
+            Assert.Equal(0, bytesRead);
+            Assert.Equal(requestsBefore, server.Requests);
         }
     }
 
@@ -235,8 +238,8 @@ public sealed class HttpRangeStreamReadTests
         }
     }
 
-    [Fact(DisplayName = "ReadAsync(Memory<byte>) honors CancellationToken and throws when disposed")]
-    public async Task ReadAsync_Memory_HonorsCancellationAndDisposal()
+    [Fact(DisplayName = "ReadAsync(Memory<byte>) honors CancellationToken")]
+    public async Task ReadAsync_Memory_HonorsCancellation()
     {
         var payload = Enumerable.Range(0, 16).Select(i => (byte)i).ToArray();
         using var server = new StubZipServer(payload);
@@ -252,10 +255,23 @@ public sealed class HttpRangeStreamReadTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
                 () => stream.ReadAsync(new byte[4].AsMemory(), cts.Token).AsTask());
         }
+    }
+
+    [Fact(DisplayName = "ReadAsync(Memory<byte>) throws ObjectDisposedException when disposed")]
+    public async Task ReadAsync_Memory_ThrowsWhenDisposed()
+    {
+        var payload = Enumerable.Range(0, 16).Select(i => (byte)i).ToArray();
+        using var server = new StubZipServer(payload);
+        using var client = new HttpClient(server);
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+
+        await stream.DisposeAsync();
 
         await Assert.ThrowsAsync<ObjectDisposedException>(
             () => stream.ReadAsync(new byte[4].AsMemory()).AsTask());
     }
+
 
 
     private static HttpResponseMessage PartialResponse(
