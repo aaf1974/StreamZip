@@ -11,6 +11,9 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 {
     private const int FallbackReadBufferSize = 81920;
 
+    /// <summary> Single source of truth for all SendAsync calls to stream responses without buffering the entire body.</summary>
+    private const HttpCompletionOption ResponseCompletionOption = HttpCompletionOption.ResponseHeadersRead;
+
     // Progressive backoff: увеличивающиеся интервалы между повторными запросами.
     private static readonly TimeSpan[] DefaultRetryDelays =
     [
@@ -59,7 +62,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     private readonly Uri _uri;
     private readonly RemoteZipOptions _options;
 
-    // Internal state is retained for the sequential ReadAsync implementation in the next step.
+    // State used by the sequential ReadAsync implementation and its initial suffix cache.
     internal HttpClient Client => _client;
     internal Uri RemoteUri => _uri;
     internal RemoteZipOptions Options => _options;
@@ -74,7 +77,9 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     /// Creates and initializes a remote stream using the initial suffix Range request.
     /// The response body is retained as the initial tail cache for subsequent sequential reads.
     /// </summary>
-    /// <param name="client">The caller-owned HTTP client.</param>
+    /// <param name="client">The caller-owned HTTP client. The stream uses
+    /// <see cref="HttpCompletionOption.ResponseHeadersRead"/> explicitly for every request;
+    /// callers do not need to configure a completion option on the client.</param>
     /// <param name="uri">The remote file URI.</param>
     /// <param name="options">Transport and buffering options.</param>
     /// <param name="cancellationToken">Token used to cancel initialization.</param>
@@ -84,6 +89,12 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     /// <exception cref="InvalidDataException">The server returned an invalid Range response, an unsupported initial 416 response, or exceeded the fallback buffer limit.</exception>
     /// <exception cref="HttpRequestException">The server returned an unsuccessful status code or a request failed after retries.</exception>
     /// <exception cref="OperationCanceledException">The caller canceled initialization.</exception>
+    /// <remarks>
+    /// The supplied <see cref="HttpClient"/> is not owned or disposed by this stream.
+    /// Reuse one client for multiple Range requests and archives. For recommended connection
+    /// pooling defaults, use <see cref="ZipStreamHttpClientFactory.CreateHttpClient"/> and dispose that client
+    /// when the caller is finished with it.
+    /// </remarks>
     public static async Task<(HttpRangeStream Stream, IRemoteFile File)> CreateAsync(
         HttpClient client,
         Uri uri,
@@ -113,7 +124,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             {
                 response = await client.SendAsync(
                     request,
-                    HttpCompletionOption.ResponseHeadersRead,
+                    ResponseCompletionOption,
                     linkedCts.Token).ConfigureAwait(false);
 
                 if (response.StatusCode == HttpStatusCode.InternalServerError
@@ -517,7 +528,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             {
                 response = await _client.SendAsync(
                     request,
-                    HttpCompletionOption.ResponseHeadersRead,
+                    ResponseCompletionOption,
                     linkedCts.Token).ConfigureAwait(false);
 
                 if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable)
@@ -681,20 +692,23 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     private readonly record struct RangeReadResult(int BytesRead, bool EndOfFile);
 
     /// <summary>Reads bytes asynchronously into an array segment.</summary>
-    /// <remarks>Intentionally delegates to <see cref="Stream.ReadAsync(byte[], int, int, CancellationToken)"/>'s base implementation, which dispatches to the overridden memory-based overload.</remarks>
     public override Task<int> ReadAsync(
         byte[] buffer,
         int offset,
         int count,
-        CancellationToken cancellationToken) =>
-        base.ReadAsync(buffer, offset, count, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        ValidateBufferArguments(buffer, offset, count);
+        return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    }
 
     /// <summary>Changes the current position. Not supported.</summary>
     public override long Seek(long offset, SeekOrigin origin) =>
         throw new NotSupportedException("The remote stream does not support seeking.");
 
     /// <summary>Changes the stream length. Not supported.</summary>
-    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void SetLength(long value) =>
+        throw new NotSupportedException("The remote stream does not support changing its length.");
 
     /// <summary>Writes bytes. Not supported.</summary>
     public override void Write(byte[] buffer, int offset, int count) =>
@@ -709,7 +723,26 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposeState, 1) == 0)
         {
-            // Cancel in-flight reads before releasing the buffers they may be using.
+            CleanupManagedResources();
+        }
+
+        GC.SuppressFinalize(this);
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>Releases stream resources synchronously.</summary>
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && Interlocked.Exchange(ref _disposeState, 1) == 0)
+        {
+            CleanupManagedResources();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private void CleanupManagedResources()
+    {
             try
             {
                 _disposeCts.Cancel();
@@ -729,21 +762,5 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 _fallbackBuffer = null;
                 _fallbackLength = 0;
             }
-        }
-
-        GC.SuppressFinalize(this);
-        return ValueTask.CompletedTask;
-    }
-
-    /// <summary>
-    /// Releases stream resources synchronously. This is the documented compatibility
-    /// exception that blocks on <see cref="DisposeAsync"/> for callers not using await using.
-    /// </summary>
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing)
-            DisposeAsync().AsTask().GetAwaiter().GetResult();
-
-        base.Dispose(disposing);
     }
 }

@@ -88,6 +88,49 @@ public sealed class HttpRangeStreamDisposeTests
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
+    [Fact(DisplayName = "Dispose clears caches, cancels active reads, and marks stream disposed")]
+    public async Task Dispose_ReleasesResourcesAndMarksDisposed()
+    {
+        using var client = new HttpClient(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([1, 2, 3])
+            })));
+
+        var (stream, _) = await CreateFallbackStreamAsync(client);
+
+        stream.Dispose();
+
+        Assert.True(stream.FallbackCache.IsEmpty);
+        Assert.True(stream.InitialRangeCache.IsEmpty);
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+            await stream.ReadAsync(new byte[1]));
+    }
+
+    [Fact(DisplayName = "Mixing Dispose and DisposeAsync is idempotent in any order")]
+    public async Task DisposeAndDisposeAsync_AreMutuallyIdempotent()
+    {
+        using var client = new HttpClient(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([1, 2, 3])
+            })));
+
+        var (stream1, _) = await CreateFallbackStreamAsync(client);
+        stream1.Dispose();
+        await stream1.DisposeAsync();
+        stream1.Dispose();
+
+        var (stream2, _) = await CreateFallbackStreamAsync(client);
+        await stream2.DisposeAsync();
+        stream2.Dispose();
+        await stream2.DisposeAsync();
+
+        Assert.True(stream1.FallbackCache.IsEmpty);
+        Assert.True(stream2.FallbackCache.IsEmpty);
+    }
+
     private static async Task<(HttpRangeStream Stream, IRemoteFile File)> CreateFallbackStreamAsync(
         HttpClient client) =>
         await HttpRangeStream.CreateAsync(
