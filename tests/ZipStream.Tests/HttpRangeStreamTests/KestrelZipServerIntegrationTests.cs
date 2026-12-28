@@ -117,7 +117,22 @@ public sealed class KestrelZipServerIntegrationTests
                 exception is IOException or HttpRequestException,
                 $"Expected an I/O failure caused by the truncated HTTP body, but received {exception.GetType().FullName}.");
 
-            Assert.Equal(new byte[] { archive[0], archive[1], 0xCC, 0xCC }, destination);
+            //Assert.Equal(new byte[] { archive[0], archive[1], 0xCC, 0xCC }, destination);
+            // Kestrel may abort the connection before any buffered response bytes
+            // reach the client. Only the successfully received prefix is guaranteed.
+            var receivedBytes = 0;
+            while (receivedBytes < destination.Length
+                   && destination[receivedBytes] == archive[receivedBytes])
+            {
+                receivedBytes++;
+            }
+
+            Assert.InRange(receivedBytes, 0, 2);
+
+            var expectedDestination = Enumerable.Repeat((byte)0xCC, tailSize).ToArray();
+            archive.AsSpan(0, receivedBytes).CopyTo(expectedDestination);
+            Assert.Equal(expectedDestination, destination);
+
             Assert.Equal(2, server.Requests);
             await WaitForBytesServedAsync(server, tailSize + 2);
         }
