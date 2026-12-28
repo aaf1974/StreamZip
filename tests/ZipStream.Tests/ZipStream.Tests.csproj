@@ -18,6 +18,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\ZipStream\ZipStream.csproj" />
+    <ProjectReference Include="..\StubZipServer\StubZipServer.csproj" />
+    <ProjectReference Include="..\StubZipKestrelServer\StubZipKestrelServer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\fixtures\mvp\*" Link="Fixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

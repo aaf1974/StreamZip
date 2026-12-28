@@ -1,7 +1,6 @@
 using System.Net;
-using ZipStream;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamRetryStatusCodeTests
 {

@@ -1016,6 +1016,12 @@
           "xunit.extensibility.core": "[2.5.3]"
         }
       },
+      "stubzipkestrelserver": {
+        "type": "Project"
+      },
+      "stubzipserver": {
+        "type": "Project"
+      },
       "zipstream": {
         "type": "Project"
       }

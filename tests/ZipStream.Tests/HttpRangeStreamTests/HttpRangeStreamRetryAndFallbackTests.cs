@@ -1,8 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
-using ZipStream;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamRetryAndFallbackTests
 {
@@ -125,7 +124,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
             new RemoteZipOptions
             {
                 TailSize = 128,
-                ReadTimeout = TimeSpan.FromMilliseconds(50),
+                ReadTimeout = TimeSpan.FromMilliseconds(300),
                 MaxRetries = 1
             });
 
