@@ -1,16 +1,16 @@
 using System.Net;
 using System.Net.Http.Headers;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure.Http;
 
 namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamBoundaryTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Fact(DisplayName = "ReadAsync preserves remote file metadata and stops at EOF for a buffered fallback")]
     public async Task ReadAsync_UsesKnownLength_AndStopsAtEofForFallback()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent([10, 20, 30])
@@ -18,7 +18,7 @@ public sealed class HttpRangeStreamBoundaryTests
 
         using var client = new HttpClient(handler);
         var (stream, file) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { MaxBufferLength = 16 });
+            client, TestFiles.FileUri, new RemoteZipOptions { MaxBufferLength = 16 });
 
         await using (stream)
         {
@@ -40,12 +40,12 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "Length and Position throw NotSupportedException when the remote length is unknown")]
     public async Task LengthAndPosition_ThrowNotSupportedException_WhenLengthIsUnknown()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(CreatePartialResponse(8, 9, 10, [8, 9])));
 
         using var client = new HttpClient(handler);
         var (stream, file) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 128 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 128 });
 
         await using (stream)
         {
@@ -58,14 +58,14 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "ReadAsync reads the prefix before consuming the initial suffix cache")]
     public async Task ReadAsync_ReadsPrefixBeforeInitialSuffixCache()
     {
-        var handler = new StubHttpMessageHandler((_, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
             Task.FromResult(callNumber == 1
                 ? CreatePartialResponse(4, 5, 6, [5, 6])
                 : CreatePartialResponse(0, 3, 6, [1, 2, 3, 4])));
 
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 128 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 128 });
 
         await using (stream)
         {
@@ -84,7 +84,7 @@ public sealed class HttpRangeStreamBoundaryTests
     {
         var requestCount = 0;
 
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
         {
             var currentRequest = Interlocked.Increment(ref requestCount);
 
@@ -103,7 +103,7 @@ public sealed class HttpRangeStreamBoundaryTests
 
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 128 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 128 });
 
         await using (stream)
         {
@@ -123,14 +123,14 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "ReadAsync stops retrying after MaxRetries is exhausted")]
     public async Task ReadAsync_StopsAfterMaxRetries_WhenServerKeepsReturning5xx()
     {
-        var handler = new StubHttpMessageHandler((_, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
             Task.FromResult(callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
                 : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
 
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 128, MaxRetries = 1 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 128, MaxRetries = 1 });
 
         await using (stream)
         {
@@ -145,14 +145,14 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "ReadAsync does not retry a 5xx response when MaxRetries is zero")]
     public async Task ReadAsync_DoesNotRetry_WhenMaxRetriesIsZero()
     {
-        var handler = new StubHttpMessageHandler((_, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
             Task.FromResult(callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
                 : new HttpResponseMessage(HttpStatusCode.BadGateway)));
 
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 128, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 128, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -167,14 +167,14 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "CreateAsync rejects a non-positive TailSize before making an HTTP request")]
     public async Task CreateAsync_RejectsNonPositiveTailSize()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
 
         using var client = new HttpClient(handler);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             HttpRangeStream.CreateAsync(
-                client, FileUri, new RemoteZipOptions { TailSize = 0 }));
+                client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 0 }));
 
         Assert.Equal(0, handler.CallCount);
     }
@@ -182,14 +182,14 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "CreateAsync rejects a non-positive ReadTimeout before making an HTTP request")]
     public async Task CreateAsync_RejectsNonPositiveReadTimeout()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
 
         using var client = new HttpClient(handler);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             HttpRangeStream.CreateAsync(
-                client, FileUri, new RemoteZipOptions { ReadTimeout = TimeSpan.Zero }));
+                client, TestFiles.FileUri, new RemoteZipOptions { ReadTimeout = TimeSpan.Zero }));
 
         Assert.Equal(0, handler.CallCount);
     }
@@ -198,7 +198,7 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "CreateAsync rejects a ReadTimeout above the CancellationTokenSource maximum before HTTP")]
     public async Task CreateAsync_RejectsReadTimeoutAboveCancellationTokenSourceMaximum()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
 
         using var client = new HttpClient(handler);
@@ -206,7 +206,7 @@ public sealed class HttpRangeStreamBoundaryTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             HttpRangeStream.CreateAsync(
                 client,
-                FileUri,
+                TestFiles.FileUri,
                 new RemoteZipOptions { ReadTimeout = TimeSpan.FromDays(60) }));
 
         Assert.Equal(0, handler.CallCount);
@@ -215,14 +215,14 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "CreateAsync rejects a negative MaxRetries before making an HTTP request")]
     public async Task CreateAsync_RejectsNegativeMaxRetries()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
 
         using var client = new HttpClient(handler);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             HttpRangeStream.CreateAsync(
-                client, FileUri, new RemoteZipOptions { MaxRetries = -1 }));
+                client, TestFiles.FileUri, new RemoteZipOptions { MaxRetries = -1 }));
 
         Assert.Equal(0, handler.CallCount);
     }
@@ -230,14 +230,14 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "CreateAsync rejects a non-positive MaxBufferLength before making an HTTP request")]
     public async Task CreateAsync_RejectsNonPositiveMaxBufferLength()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
 
         using var client = new HttpClient(handler);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             HttpRangeStream.CreateAsync(
-                client, FileUri, new RemoteZipOptions { MaxBufferLength = 0 }));
+                client, TestFiles.FileUri, new RemoteZipOptions { MaxBufferLength = 0 }));
 
         Assert.Equal(0, handler.CallCount);
     }
@@ -245,7 +245,7 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "CreateAsync rejects MaxBufferLength greater than Int32.MaxValue before making an HTTP request")]
     public async Task CreateAsync_RejectsMaxBufferLengthExceedingIntMaxValue()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)));
 
         using var client = new HttpClient(handler);
@@ -253,7 +253,7 @@ public sealed class HttpRangeStreamBoundaryTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             HttpRangeStream.CreateAsync(
                 client,
-                FileUri,
+                TestFiles.FileUri,
                 new RemoteZipOptions { MaxBufferLength = (long)int.MaxValue + 1 }));
 
         Assert.Equal(0, handler.CallCount);
@@ -262,7 +262,7 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "CreateAsync stops retrying after MaxRetries is exhausted")]
     public async Task CreateAsync_StopsAfterMaxRetries_WhenServerKeepsReturning5xx()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)));
 
         using var client = new HttpClient(handler);
@@ -270,7 +270,7 @@ public sealed class HttpRangeStreamBoundaryTests
         await Assert.ThrowsAsync<HttpRequestException>(() =>
             HttpRangeStream.CreateAsync(
                 client,
-                FileUri,
+                TestFiles.FileUri,
                 new RemoteZipOptions { TailSize = 128, MaxRetries = 1 }));
 
         Assert.Equal(2, handler.CallCount);
@@ -279,7 +279,7 @@ public sealed class HttpRangeStreamBoundaryTests
     [Fact(DisplayName = "Dispose is idempotent and updates stream capabilities")]
     public async Task Dispose_IsIdempotent_AndUpdatesCapabilities()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent([1, 2, 3])
@@ -287,7 +287,7 @@ public sealed class HttpRangeStreamBoundaryTests
 
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { MaxBufferLength = 16 });
+            client, TestFiles.FileUri, new RemoteZipOptions { MaxBufferLength = 16 });
 
         stream.Dispose();
         stream.Dispose();
@@ -314,20 +314,5 @@ public sealed class HttpRangeStreamBoundaryTests
         response.Content.Headers.ContentRange =
             new ContentRangeHeaderValue(from, to, totalLength);
         return response;
-    }
-
-    private sealed class StubHttpMessageHandler(
-        Func<HttpRequestMessage, int, Task<HttpResponseMessage>> send)
-        : HttpMessageHandler
-    {
-        public int CallCount { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
-        {
-            CallCount++;
-            return send(request, CallCount);
-        }
     }
 }

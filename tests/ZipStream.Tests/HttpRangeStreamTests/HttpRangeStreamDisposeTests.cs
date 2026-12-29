@@ -1,11 +1,11 @@
 using System.Net;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure.Http;
 
 namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamDisposeTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Fact(DisplayName = "DisposeAsync cancels an active ReadAsync promptly")]
     public async Task DisposeAsync_CancelsActiveRead()
     {
@@ -25,7 +25,7 @@ public sealed class HttpRangeStreamDisposeTests
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128, ReadTimeout = TimeSpan.FromSeconds(30) });
 
         var readTask = stream.ReadAsync(new byte[4]).AsTask();
@@ -84,11 +84,11 @@ public sealed class HttpRangeStreamDisposeTests
         stream.Dispose();
 
         // HttpClient remains usable after the stream has been disposed.
-        using var response = await client.GetAsync(FileUri);
+        using var response = await client.GetAsync(TestFiles.FileUri);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
-    [Fact(DisplayName = "Dispose clears caches, cancels active reads, and marks stream disposed")]
+    [Fact(DisplayName = "Dispose clears caches and marks stream disposed")]
     public async Task Dispose_ReleasesResourcesAndMarksDisposed()
     {
         using var client = new HttpClient(new StubHttpMessageHandler((_, _) =>
@@ -135,7 +135,7 @@ public sealed class HttpRangeStreamDisposeTests
         HttpClient client) =>
         await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { MaxBufferLength = 16 });
 
     private static HttpResponseMessage CreatePartialResponse(
@@ -152,15 +152,4 @@ public sealed class HttpRangeStreamDisposeTests
             new System.Net.Http.Headers.ContentRangeHeaderValue(from, to, totalLength);
         return response;
     }
-
-    private sealed class StubHttpMessageHandler(
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
-        : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken) =>
-            send(request, cancellationToken);
-    }
-
 }

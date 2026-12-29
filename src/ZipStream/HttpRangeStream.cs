@@ -13,7 +13,11 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     private const int FallbackReadBufferSize = 81920;
 
     /// <summary> Single source of truth for all SendAsync calls to stream responses without buffering the entire body.</summary>
-    private const HttpCompletionOption ResponseCompletionOption = HttpCompletionOption.ResponseHeadersRead;
+    private static readonly HttpCompletionOption ResponseCompletionOption = HttpCompletionOption.ResponseHeadersRead;
+
+    // CancellationTokenSource(TimeSpan) requires the delay in milliseconds to be <= uint.MaxValue - 1 (~49.7 days).
+    private const long MaxTimeoutMilliseconds = uint.MaxValue - 1;
+    private static readonly TimeSpan MaxReadTimeout = TimeSpan.FromMilliseconds(MaxTimeoutMilliseconds);
 
     // Progressive backoff with increasing intervals between retry attempts.
     private static readonly TimeSpan[] DefaultRetryDelays =
@@ -142,10 +146,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                     ResponseCompletionOption,
                     linkedCts.Token).ConfigureAwait(false);
 
-                if (response.StatusCode == HttpStatusCode.InternalServerError
-                    || response.StatusCode == HttpStatusCode.BadGateway
-                    || response.StatusCode == HttpStatusCode.ServiceUnavailable
-                    || response.StatusCode == HttpStatusCode.GatewayTimeout)
+                if (IsRetryableServerError(response.StatusCode))
                 {
                     var statusCode = response.StatusCode;
                     response.Dispose();
@@ -202,7 +203,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 if (response.StatusCode == HttpStatusCode.PartialContent)
                 {
                     var contentRange = response.Content.Headers.ContentRange;
-                    var hasKnownInitialRangeStart = ValidateInitialContentRange(contentRange);
+                    var hasKnownInitialRangeStart = TryValidateInitialContentRange(contentRange);
 
                     var declaredLength = response.Content.Headers.ContentLength;
 
@@ -303,18 +304,21 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     {
         if (options.TailSize <= 0)
             throw new ArgumentOutOfRangeException(nameof(options.TailSize));
-        if (options.ReadTimeout <= TimeSpan.Zero
-            || options.ReadTimeout.TotalMilliseconds > uint.MaxValue - 1)
+
+        if (options.ReadTimeout <= TimeSpan.Zero || options.ReadTimeout > MaxReadTimeout)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(options.ReadTimeout),
                 options.ReadTimeout,
                 "ReadTimeout must be positive and not exceed the CancellationTokenSource maximum.");
         }
+
         if (options.MaxRetries < 0)
             throw new ArgumentOutOfRangeException(nameof(options.MaxRetries));
+
         if (options.MaxBufferLength <= 0)
             throw new ArgumentOutOfRangeException(nameof(options.MaxBufferLength));
+
         if (options.MaxBufferLength > int.MaxValue)
         {
             throw new ArgumentOutOfRangeException(
@@ -327,7 +331,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     private static TimeSpan GetRetryDelay(int attempt) =>
         DefaultRetryDelays[Math.Min(attempt, DefaultRetryDelays.Length - 1)];
 
-    private static bool ValidateInitialContentRange(ContentRangeHeaderValue? contentRange)
+    private static bool TryValidateInitialContentRange(ContentRangeHeaderValue? contentRange)
     {
         // Browsers may hide Content-Range from cross-origin responses. The initial
         // suffix body is still useful to the ZIP parser, but its absolute offset is unknown.
@@ -339,7 +343,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             || contentRange.To is null)
         {
             throw new InvalidDataException(
-                "The initial 206 response contains an invalid byte Content-Range header.");
+                "Invalid Content-Range for initial suffix range response");
         }
 
         if (contentRange.From < 0 || contentRange.To < contentRange.From)
@@ -351,6 +355,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         {
             throw new InvalidDataException("The initial Content-Range exceeds the declared complete length.");
         }
+
         if (contentRange.HasLength && contentRange.To.Value != contentRange.Length!.Value - 1)
         {
             throw new InvalidDataException(
@@ -518,12 +523,13 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         if (buffer.Length == 0)
             return 0;
 
+        // Snapshot the fallback length before the buffer reference so a concurrent Dispose
+        // cannot null out the buffer between the null check and AsMemory().
         var fallbackLength = Volatile.Read(ref _fallbackLength);
         var fallbackBuffer = Volatile.Read(ref _fallbackBuffer);
 
         if (fallbackBuffer is not null)
         {
-            // 3. Используем ТОЛЬКО локальные переменные fallbackLength и fallbackBuffer
             var fallbackCount = (int)Math.Min(buffer.Length, fallbackLength - _position);
             if (fallbackCount <= 0)
                 return 0;
@@ -540,7 +546,6 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         var hasKnownInitialRangeStart = _initialRangeStart >= 0;
         while (totalRead < buffer.Length)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (_length is long length && _position >= length)
@@ -861,6 +866,9 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         int count,
         CancellationToken cancellationToken)
     {
+        // Validate arguments synchronously as required by the Stream contract, then delegate
+        // directly to the Memory<byte> overload via AsTask() to avoid the overhead of
+        // Stream.ReadAsync's default semaphore/APM wrapper.
         ValidateBufferArguments(buffer, offset, count);
         return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
     }
@@ -906,6 +914,9 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
     private void CleanupManagedResources()
     {
+        // Entry into this method is guarded by Interlocked.Exchange(ref _disposeState, 1) == 0,
+        // so _disposeCts is canceled and disposed at most once. Unlike the mutable buffer fields
+        // below, _disposeCts is readonly and never nulled out, so Interlocked is not needed here.
         try
         {
             _disposeCts.Cancel();

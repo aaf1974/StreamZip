@@ -1,17 +1,18 @@
 using System.Net;
 using System.Net.Http.Headers;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure.Http;
+using ZipStream.Tests.TestInfrastructure.Streams;
 
-namespace ZipStream.Tests.HttpRangeStreamTests;
+namespace ZipStream.Tests.HttpRangeStreamTests.Reading;
 
 public sealed class HttpRangeStreamReadAsyncTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Fact(DisplayName = "ReadAsync returns bytes from a 206 Partial Content response")]
     public async Task ReadAsync_ReturnsDataFrom206Response()
     {
         var requests = new List<string>();
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubHttpMessageHandler((request, _) =>
         {
             requests.Add(request.Headers.Range?.ToString() ?? string.Empty);
             return Task.FromResult(requests.Count == 1
@@ -37,7 +38,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     public async Task ReadAsync_RetriesFromPositionPlusAlreadyRead_WhenResponseIsInterrupted()
     {
         var requests = new List<string>();
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubHttpMessageHandler((request, _) =>
         {
             requests.Add(request.Headers.Range?.ToString() ?? string.Empty);
             return Task.FromResult(requests.Count switch
@@ -67,7 +68,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     [Fact(DisplayName = "ReadAsync throws RemoteFileChangedException when a mid-session request returns 200 OK")]
     public async Task ReadAsync_ThrowsRemoteFileChangedException_WhenServerReturns200MidSession()
     {
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
             Task.FromResult(callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
                 : new HttpResponseMessage(HttpStatusCode.OK)
@@ -88,7 +89,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     [Fact(DisplayName = "ReadAsync returns zero when a mid-session Range request receives 416")]
     public async Task ReadAsync_ReturnsZeroAtEndOfFile_WhenServerReturns416()
     {
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
         {
             if (callNumber == 1)
                 return Task.FromResult(CreatePartialResponse(8, 9, 10, [8, 9]));
@@ -113,7 +114,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     [Fact(DisplayName = "ReadAsync reads bytes from the in-memory fallback buffer")]
     public async Task ReadAsync_ReadsFromFallbackBuffer_WhenInitialRequestReturns200()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new ByteArrayContent([10, 20, 30])
@@ -122,7 +123,7 @@ public sealed class HttpRangeStreamReadAsyncTests
         using var client = new HttpClient(handler);
         var (stream, file) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { MaxBufferLength = 16 });
 
         await using (stream)
@@ -143,7 +144,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     [Fact(DisplayName = "ReadAsync throws RemoteFileChangedException when the response ETag differs")]
     public async Task ReadAsync_ThrowsRemoteFileChangedException_WhenETagChanges()
     {
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
         {
             if (callNumber == 1)
             {
@@ -172,7 +173,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     {
         var date1 = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
         var date2 = date1.AddSeconds(1);
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
         {
             var response = callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
@@ -196,7 +197,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     public async Task ReadAsync_WorksWithoutETagAndLastModified()
     {
         var ifRangeHeaders = new List<string?>();
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((request, callNumber) =>
         {
             ifRangeHeaders.Add(request.Headers.IfRange?.ToString());
             return Task.FromResult(callNumber == 1
@@ -224,7 +225,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     {
         var lastModified = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
         string? ifRangeHeader = null;
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((request, callNumber) =>
         {
             if (callNumber == 2)
                 ifRangeHeader = request.Headers.IfRange?.ToString();
@@ -256,7 +257,7 @@ public sealed class HttpRangeStreamReadAsyncTests
         var date1 = new DateTimeOffset(2025, 1, 1, 2, 0, 0, TimeSpan.FromHours(2));
         var date2 = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
         {
             var response = callNumber == 1
                     ? CreatePartialResponse(8, 9, 10, [8, 9])
@@ -284,7 +285,7 @@ public sealed class HttpRangeStreamReadAsyncTests
     {
         var lastModified = new DateTimeOffset(2025, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
         {
             var response = callNumber == 1
                     ? CreatePartialResponse(8, 9, 10, [8, 9])
@@ -313,7 +314,7 @@ public sealed class HttpRangeStreamReadAsyncTests
         HttpClient client) =>
         await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128_000, MaxRetries = 2 });
 
     private static HttpResponseMessage CreatePartialResponse(
@@ -337,58 +338,4 @@ public sealed class HttpRangeStreamReadAsyncTests
         return response;
     }
 
-    private sealed class StubHttpMessageHandler(
-        Func<HttpRequestMessage, int, Task<HttpResponseMessage>> send)
-        : HttpMessageHandler
-    {
-        public int CallCount { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
-        {
-            CallCount++;
-            return send(request, CallCount);
-        }
-    }
-
-    private sealed class InterruptedReadStream(byte[] firstChunk) : Stream
-    {
-        private int _readCount;
-        private int _position;
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => firstChunk.Length;
-        public override long Position
-        {
-            get => _position;
-            set => throw new NotSupportedException();
-        }
-
-        public override ValueTask<int> ReadAsync(
-            Memory<byte> buffer,
-            CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (_readCount++ == 0)
-            {
-                firstChunk.AsMemory().CopyTo(buffer);
-                _position = firstChunk.Length;
-                return ValueTask.FromResult(firstChunk.Length);
-            }
-
-            return ValueTask.FromException<int>(new IOException("Simulated connection interruption."));
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            throw new NotSupportedException();
-
-        public override void Flush() => throw new NotSupportedException();
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
 }

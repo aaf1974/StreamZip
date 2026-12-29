@@ -1,18 +1,15 @@
 using System.Diagnostics;
 using ZipStream.Testing;
+using ZipStream.Tests.TestData;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests.Timeouts;
 
 public sealed class HttpRangeStreamTimeoutTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-    private static readonly byte[] FileBytes =
-        [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160];
-
     [Fact(DisplayName = "ReadAsync retries a stalled Range request after the per-attempt timeout")]
     public async Task ReadAsync_StalledRead_RetriesAfterTimeout()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, _) = await CreateStreamAsync(client, TimeSpan.FromMilliseconds(150), maxRetries: 2);
 
@@ -27,7 +24,7 @@ public sealed class HttpRangeStreamTimeoutTests
             var read = await stream.ReadAsync(destination);
 
             Assert.Equal(4, read);
-            Assert.Equal(FileBytes[..4], destination);
+            Assert.Equal(TestFiles.FileBytes[..4], destination);
             Assert.Equal(4, server.Requests); // Initial + timeout + truncated body + successful continuation.
         }
     }
@@ -35,7 +32,7 @@ public sealed class HttpRangeStreamTimeoutTests
     [Fact(DisplayName = "ReadAsync propagates user cancellation immediately without retry")]
     public async Task ReadAsync_UserCancellation_ThrowsImmediately_NoRetry()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, _) = await CreateStreamAsync(client, TimeSpan.FromSeconds(3), maxRetries: 3);
 
@@ -56,7 +53,7 @@ public sealed class HttpRangeStreamTimeoutTests
     [Fact(DisplayName = "ReadAsync completes a successful response before the timeout")]
     public async Task ReadAsync_SuccessfulRead_NotAffectedByTimeout()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, _) = await CreateStreamAsync(client, TimeSpan.FromSeconds(2), maxRetries: 2);
 
@@ -66,7 +63,7 @@ public sealed class HttpRangeStreamTimeoutTests
             var read = await stream.ReadAsync(destination);
 
             Assert.Equal(4, read);
-            Assert.Equal(FileBytes[..4], destination);
+            Assert.Equal(TestFiles.FileBytes[..4], destination);
             Assert.Equal(2, server.Requests);
         }
     }
@@ -74,7 +71,7 @@ public sealed class HttpRangeStreamTimeoutTests
     [Fact(DisplayName = "Each retry receives a fresh full ReadTimeout")]
     public async Task ReadAsync_MultipleAttempts_EachHasFullTimeout()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var timeout = TimeSpan.FromMilliseconds(180);
         var (stream, _) = await CreateStreamAsync(client, timeout, maxRetries: 2);
@@ -89,7 +86,7 @@ public sealed class HttpRangeStreamTimeoutTests
 
             stopwatch.Stop();
             Assert.Equal(4, read);
-            Assert.Equal(FileBytes[..4], destination);
+            Assert.Equal(TestFiles.FileBytes[..4], destination);
             Assert.Equal(4, server.Requests); // Initial request + two timed out attempts + success.
 
             // Two independent timeouts plus the 200 ms retry backoff between attempts.
@@ -103,7 +100,7 @@ public sealed class HttpRangeStreamTimeoutTests
     [Fact(DisplayName = "An internal read timeout does not cancel the caller's token")]
     public async Task ReadAsync_TimeoutDoesNotCancelExternalToken()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, _) = await CreateStreamAsync(client, TimeSpan.FromMilliseconds(150), maxRetries: 1);
 
@@ -127,7 +124,7 @@ public sealed class HttpRangeStreamTimeoutTests
         int maxRetries) =>
         HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions
             {
                 TailSize = 4,

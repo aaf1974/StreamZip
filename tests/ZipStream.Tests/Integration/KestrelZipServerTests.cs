@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using ZipStream.Testing;
+using ZipStream.Tests.TestInfrastructure;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.Integration;
 
+[Trait(TestTraits.Category, TestTraits.Integration)]
 public sealed class KestrelZipServerTests
 {
     private static readonly byte[] FileBytes = [10, 20, 30, 40, 50, 60];

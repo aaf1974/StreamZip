@@ -1,21 +1,21 @@
 using System.Net;
 using System.Net.Http.Headers;
 using ZipStream.Testing;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure;
+using ZipStream.Tests.TestInfrastructure.Http;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests.Reading;
 
 public sealed class HttpRangeStreamReadTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-    private static readonly byte[] FileBytes = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-
     [Fact]
     public async Task ReadAsync_WithExplicitRange_ReturnsExpectedBytes()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -23,7 +23,7 @@ public sealed class HttpRangeStreamReadTests
             var read = await stream.ReadAsync(buffer);
 
             Assert.Equal(4, read);
-            Assert.Equal(FileBytes[..4], buffer);
+            Assert.Equal(TestFiles.FileBytes[..4], buffer);
             Assert.Equal(2, server.Requests); // Initial suffix request + one ordinary Range request.
             Assert.Equal("bytes=0-3", server.HeaderLog[1].Range);
             Assert.Equal("identity", server.HeaderLog[1].AcceptEncoding);
@@ -33,17 +33,17 @@ public sealed class HttpRangeStreamReadTests
     [Fact]
     public async Task ReadAsync_AfterEof_ReturnsZero()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
-            var buffer = new byte[FileBytes.Length];
+            var buffer = new byte[TestFiles.FileBytes.Length];
 
-            Assert.Equal(FileBytes.Length, await stream.ReadAsync(buffer));
-            Assert.Equal(FileBytes, buffer);
+            Assert.Equal(TestFiles.FileBytes.Length, await stream.ReadAsync(buffer));
+            Assert.Equal(TestFiles.FileBytes, buffer);
             Assert.Equal(0, await stream.ReadAsync(buffer));
             Assert.Equal(2, server.Requests);
         }
@@ -52,10 +52,10 @@ public sealed class HttpRangeStreamReadTests
     [Fact(DisplayName = "ReadAsync returns zero for an empty buffer without an HTTP request")]
     public async Task ReadAsync_EmptyBuffer_ReturnsZeroWithoutRequest()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -68,13 +68,14 @@ public sealed class HttpRangeStreamReadTests
         }
     }
 
-    [Fact]
+    [Fact(DisplayName = "ReadAsync throws OperationCanceledException when canceled during an in-flight request")]
+    [Trait(TestTraits.Category, TestTraits.TimingSensitive)]
     public async Task ReadAsync_Cancellation_ThrowsOperationCanceled()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         using (var cancellation = new CancellationTokenSource())
@@ -85,7 +86,9 @@ public sealed class HttpRangeStreamReadTests
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
                 _ = await stream.ReadAsync(new byte[4], cancellation.Token));
 
-            Assert.Equal(2, server.Requests);
+            // Depending on thread scheduling, cancellation may fire before or after
+            // the Range request reaches StubZipServer.
+            Assert.InRange(server.Requests, 1, 2);
         }
     }
 
@@ -94,19 +97,19 @@ public sealed class HttpRangeStreamReadTests
     {
         // A 200 response enters bounded fallback mode and establishes a known length.
         // The caller's larger buffer must receive only the bytes that exist in the file.
-        using var server = new StubZipServer(FileBytes) { SupportRanges = false };
+        using var server = new StubZipServer(TestFiles.FileBytes) { SupportRanges = false };
         using var client = new HttpClient(server);
         var (stream, file) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
-            Assert.Equal(FileBytes.Length, file.Length);
-            var buffer = new byte[FileBytes.Length + 8];
+            Assert.Equal(TestFiles.FileBytes.Length, file.Length);
+            var buffer = new byte[TestFiles.FileBytes.Length + 8];
             var read = await stream.ReadAsync(buffer);
 
-            Assert.Equal(FileBytes.Length, read);
-            Assert.Equal(FileBytes, buffer[..read]);
+            Assert.Equal(TestFiles.FileBytes.Length, read);
+            Assert.Equal(TestFiles.FileBytes, buffer[..read]);
             Assert.Equal(1, server.Requests);
         }
     }
@@ -114,17 +117,17 @@ public sealed class HttpRangeStreamReadTests
     [Fact]
     public async Task ReadAsync_WithKnownLength_FromExceedsLength_ReturnsZero()
     {
-        using var server = new StubZipServer(FileBytes) { SupportRanges = false };
+        using var server = new StubZipServer(TestFiles.FileBytes) { SupportRanges = false };
         using var client = new HttpClient(server);
         var (stream, file) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
-            Assert.Equal(FileBytes.Length, file.Length);
-            var buffer = new byte[FileBytes.Length + 1];
+            Assert.Equal(TestFiles.FileBytes.Length, file.Length);
+            var buffer = new byte[TestFiles.FileBytes.Length + 1];
 
-            Assert.Equal(FileBytes.Length, await stream.ReadAsync(buffer));
+            Assert.Equal(TestFiles.FileBytes.Length, await stream.ReadAsync(buffer));
             Assert.Equal(0, await stream.ReadAsync(buffer));
             Assert.Equal(1, server.Requests);
         }
@@ -133,10 +136,10 @@ public sealed class HttpRangeStreamReadTests
     [Fact(DisplayName = "ReadAsync in 206 range mode leaves Length as null and detects EOF via 416 response")]
     public async Task ReadAsync_WithoutContentLength_EofVia416()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
         var (stream, file) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -164,7 +167,7 @@ public sealed class HttpRangeStreamReadTests
 
         using var client = new HttpClient(handler);
         var (stream, file) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -187,7 +190,7 @@ public sealed class HttpRangeStreamReadTests
 
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -200,12 +203,12 @@ public sealed class HttpRangeStreamReadTests
     [Fact]
     public async Task ReadAsync_ContentRangeMissing_ReadsSuccessfully()
     {
-        using var server = new StubZipServer(FileBytes);
+        using var server = new StubZipServer(TestFiles.FileBytes);
         using var client = new HttpClient(server);
 
         var (stream, _) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
@@ -219,7 +222,7 @@ public sealed class HttpRangeStreamReadTests
             var bytesRead = await stream.ReadAsync(buffer);
 
             Assert.Equal(4, bytesRead);
-            Assert.Equal(FileBytes[..4], buffer);
+            Assert.Equal(TestFiles.FileBytes[..4], buffer);
             Assert.Equal(2, server.Requests);
         }
     }
@@ -231,7 +234,7 @@ public sealed class HttpRangeStreamReadTests
         using var server = new StubZipServer(payload);
         using var client = new HttpClient(server);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -252,7 +255,7 @@ public sealed class HttpRangeStreamReadTests
         using var server = new StubZipServer(payload);
         using var client = new HttpClient(server);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -271,7 +274,7 @@ public sealed class HttpRangeStreamReadTests
         using var server = new StubZipServer(payload);
         using var client = new HttpClient(server);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await stream.DisposeAsync();
 
@@ -292,24 +295,5 @@ public sealed class HttpRangeStreamReadTests
         response.Content.Headers.ContentRange = new ContentRangeHeaderValue(from, to, totalLength);
         response.Headers.ETag = new EntityTagHeaderValue("\"test-v1\"");
         return response;
-    }
-
-    /// <summary>
-    /// Synchronous scripted handler for deterministic request/response scenarios.
-    /// Note: <see cref="CancellationToken"/> is only checked prior to invoking <paramref name="respond"/>;
-    /// for mid-flight network cancellation tests, use <see cref="StubZipServer"/> instead.
-    /// </summary>
-    private sealed class ScriptedHandler(Func<HttpRequestMessage, int, HttpResponseMessage> respond) : HttpMessageHandler
-    {
-        public int Requests { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Requests++;
-            return Task.FromResult(respond(request, Requests));
-        }
     }
 }

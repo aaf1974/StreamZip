@@ -1,21 +1,22 @@
 using System.Net;
 using System.Net.Http.Headers;
 using ZipStream.Testing;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure.Http;
+using ZipStream.Tests.TestInfrastructure.Streams;
 
 namespace ZipStream.Tests;
 
 public sealed class HttpRangeStreamConnectionTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
-    [Fact(DisplayName = "Multiple sequential reads execute sequentially without concurrent requests")]
-    public async Task MultipleReads_ReusesConnection()
+    [Fact(DisplayName = "Multiple sequential reads do not overlap")]
+    public async Task MultipleSequentialReads_DoNotOverlap()
     {
         var content = Enumerable.Range(0, 64).Select(value => (byte)value).ToArray();
         using var server = new StubZipServer(content);
         using var client = new HttpClient(server);
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 1, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 1, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -28,8 +29,6 @@ public sealed class HttpRangeStreamConnectionTests
             }
         }
 
-        // StubZipServer is an in-process HttpMessageHandler: it measures concurrent handler
-        // invocations, not TCP connection identities. Sequential reads must never overlap.
         Assert.Equal(1, server.MaxConcurrentRequests);
         Assert.Equal(11, server.Requests); // One suffix initialization + ten Range reads.
     }
@@ -39,7 +38,7 @@ public sealed class HttpRangeStreamConnectionTests
     {
         // Act
         using var client = ZipStreamHttpClientFactory.CreateHttpClient();
-        using var handler = ZipStreamHttpClientFactory.CreateHttpMessageHandler();
+        using var handler = ZipStreamHttpClientFactory.CreateSocketsHttpHandler();
 
         // Assert
         Assert.Equal(TimeSpan.FromMinutes(5), handler.PooledConnectionLifetime);
@@ -73,7 +72,7 @@ public sealed class HttpRangeStreamConnectionTests
         using var client = new HttpClient(tracker);
 
         var (stream, _) = await HttpRangeStream.CreateAsync(
-            client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
+            client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 });
 
         await using (stream)
         {
@@ -121,7 +120,7 @@ public sealed class HttpRangeStreamConnectionTests
         using var client = new HttpClient(handler);
 
         var (stream, _) = await HttpRangeStream.CreateAsync(
-                client, FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 })
+                client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 4, MaxRetries = 0 })
             .WaitAsync(TimeSpan.FromSeconds(2));
 
         try
@@ -139,93 +138,5 @@ public sealed class HttpRangeStreamConnectionTests
             releaseRestOfBody.TrySetResult();
             await stream.DisposeAsync();
         }
-    }
-
-    private sealed class NonBufferedStreamHandler(HttpMessageHandler innerHandler)
-        : DelegatingHandler(innerHandler)
-    {
-        public int BufferedByHttpClientCount { get; private set; }
-
-        protected override async Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var response = await base.SendAsync(request, cancellationToken);
-            var innerStream = await response.Content.ReadAsStreamAsync(cancellationToken);
-
-            // HttpClient.SendAsync(request, HttpCompletionOption, ct) is non-virtual in .NET 8,
-            // so we verify ResponseHeadersRead by ensuring HttpClient never buffers the response
-            // content via LoadIntoBufferAsync() (which only runs for ResponseContentRead).
-            var wrappedContent = new TrackingStreamContent(innerStream, () =>
-            {
-                if (Environment.StackTrace.Contains("System.Net.Http.HttpClient.", StringComparison.Ordinal))
-                {
-                    BufferedByHttpClientCount++;
-                }
-            });
-
-            foreach (var header in response.Content.Headers)
-            {
-                wrappedContent.Headers.TryAddWithoutValidation(header.Key, header.Value);
-            }
-
-            response.Content = wrappedContent;
-            return response;
-        }
-
-        private sealed class TrackingStreamContent(Stream stream, Action onBuffered) : HttpContent
-        {
-            protected override Task<Stream> CreateContentReadStreamAsync() => Task.FromResult(stream);
-
-            protected override Task SerializeToStreamAsync(Stream target, TransportContext? context)
-            {
-                onBuffered();
-                return stream.CopyToAsync(target);
-            }
-
-            protected override bool TryComputeLength(out long length)
-            {
-                length = stream.Length;
-                return true;
-            }
-        }
-    }
-    
-    private sealed class BlockingChunkStream(byte[] firstChunk, Task unblockTask) : Stream
-    {
-        private int _offset;
-
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            if (_offset < firstChunk.Length)
-            {
-                var toCopy = Math.Min(buffer.Length, firstChunk.Length - _offset);
-                firstChunk.AsMemory(_offset, toCopy).CopyTo(buffer);
-                _offset += toCopy;
-                return toCopy;
-            }
-
-            // Блокируем дальнейшее чтение до сигнала из теста или отмены при Dispose
-            await unblockTask.WaitAsync(cancellationToken);
-            return 0;
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
-
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
-
-    private sealed class DelegateHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(handler(request));
     }
 }

@@ -25,7 +25,7 @@ public static class ZipStreamHttpClientFactory
     /// </para>
     /// </remarks>
     public static HttpClient CreateHttpClient() =>
-        new(CreateHttpMessageHandler(), disposeHandler: true);
+        new(CreateSocketsHttpHandler(), disposeHandler: true);
 
     /// <summary>
     /// Creates a new <see cref="SocketsHttpHandler"/> pre-configured with ZipStream defaults.
@@ -34,13 +34,19 @@ public static class ZipStreamHttpClientFactory
     /// <para>Use this method if you need to set additional properties (e.g., custom <see cref="IWebProxy"/> 
     /// or <see cref="ICredentials"/>) on the handler before passing it to <see cref="HttpClient"/>.</para>
     /// <para>
+    /// If you pass this handler to <c>new HttpClient(handler, disposeHandler)</c>, decide whether 
+    /// <c>disposeHandler</c> should be <c>true</c> (default for <c>new HttpClient(handler)</c> and 
+    /// used by <see cref="CreateHttpClient"/>, typical for a single application-lifetime client) 
+    /// or <c>false</c> (if you manage the handler lifetime separately).
+    /// </para>
+    /// <para>
     /// <b>WARNING:</b> Do not share the handler returned by this method between multiple 
     /// <see cref="HttpClient"/> instances unless you manage its lifetime manually. 
     /// Disposing an <see cref="HttpClient"/> created with <c>disposeHandler: true</c> 
     /// will also dispose the underlying handler, leading to use-after-dispose errors in other clients.
     /// </para>
     /// </remarks>
-    public static SocketsHttpHandler CreateHttpMessageHandler() =>
+    public static SocketsHttpHandler CreateSocketsHttpHandler() =>
         new()
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),

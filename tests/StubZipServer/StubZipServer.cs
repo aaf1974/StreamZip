@@ -116,7 +116,13 @@ public sealed class StubZipServer : HttpMessageHandler
         ContentRangeHeaderValue? contentRange = null) =>
         ReturnStatusCodeForNextRequests(statusCode, requestCount: 1, contentRange: contentRange);
 
-    /// <summary>Returns the specified status code for each of the next <paramref name="requestCount"/> requests.</summary>
+    /// <summary>
+    /// Returns the specified status code for each of the next <paramref name="requestCount"/> requests.
+    /// </summary>
+    /// <remarks>
+    /// When <paramref name="contentRange"/> is specified, the same <c>Content-Range</c> header value
+    /// is attached to every response in the series.
+    /// </remarks>
     public void ReturnStatusCodeForNextRequests(
         HttpStatusCode statusCode,
         int requestCount,

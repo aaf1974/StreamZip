@@ -1,11 +1,10 @@
 using System.Net;
+using ZipStream.Tests.TestData;
 
 namespace ZipStream.Tests;
 
 public sealed class HttpRangeStreamCapabilitiesTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Fact]
     public async Task Seek_ThrowsNotSupportedException()
     {
@@ -92,7 +91,7 @@ public sealed class HttpRangeStreamCapabilitiesTests
     {
         var (stream, _) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { MaxBufferLength = 16 });
         return stream;
     }
