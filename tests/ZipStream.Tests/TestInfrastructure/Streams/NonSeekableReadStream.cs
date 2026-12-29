@@ -1,6 +1,6 @@
 namespace ZipStream.Tests.TestInfrastructure.Streams;
 
-internal  sealed class NonSeekableReadStream(byte[] bytes) : System.IO.Stream
+internal sealed class NonSeekableReadStream(byte[] bytes) : System.IO.Stream
 {
     private int _position;
 

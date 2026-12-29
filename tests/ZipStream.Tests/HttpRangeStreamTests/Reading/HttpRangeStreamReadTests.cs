@@ -113,7 +113,7 @@ public sealed class HttpRangeStreamReadTests
             Assert.Equal(1, server.Requests);
         }
     }
-    
+
     [Fact]
     public async Task ReadAsync_WithKnownLength_FromExceedsLength_ReturnsZero()
     {
@@ -199,7 +199,7 @@ public sealed class HttpRangeStreamReadTests
             Assert.Equal(2, handler.Requests);
         }
     }
-    
+
     [Fact]
     public async Task ReadAsync_ContentRangeMissing_ReadsSuccessfully()
     {
