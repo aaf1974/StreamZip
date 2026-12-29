@@ -15,7 +15,10 @@ public sealed class StubZipServer : HttpMessageHandler
         string? AcceptEncoding);
 
     private sealed record DelayedRequestState(int Count, long DelayTicks);
-    private sealed record NextStatusState(int Count, int StatusCode);
+    private sealed record NextStatusState(
+        int Count,
+        int StatusCode,
+        ContentRangeHeaderValue? ContentRange);
 
     private byte[] _content;
     private readonly object _headerLogLock = new();
@@ -30,7 +33,7 @@ public sealed class StubZipServer : HttpMessageHandler
     private int _returnFullBodyOnNextRequest;
     private int _truncateNextRangeResponseTo = -1;
     private DelayedRequestState _delayedRequestState = new(0, 0);
-    private NextStatusState _nextStatusState = new(0, 0);
+    private NextStatusState _nextStatusState = new(0, 0, null);
 
     public StubZipServer(byte[] content)
     {
@@ -108,17 +111,24 @@ public sealed class StubZipServer : HttpMessageHandler
     }
 
     /// <summary>Returns the specified status code for the next request without serving a file body.</summary>
-    public void ReturnStatusCodeOnNextRequest(HttpStatusCode statusCode) =>
-        ReturnStatusCodeForNextRequests(statusCode, requestCount: 1);
+    public void ReturnStatusCodeOnNextRequest(
+        HttpStatusCode statusCode,
+        ContentRangeHeaderValue? contentRange = null) =>
+        ReturnStatusCodeForNextRequests(statusCode, requestCount: 1, contentRange: contentRange);
 
     /// <summary>Returns the specified status code for each of the next <paramref name="requestCount"/> requests.</summary>
-    public void ReturnStatusCodeForNextRequests(HttpStatusCode statusCode, int requestCount)
+    public void ReturnStatusCodeForNextRequests(
+        HttpStatusCode statusCode,
+        int requestCount,
+        ContentRangeHeaderValue? contentRange = null)
     {
         if ((int)statusCode is < 100 or > 599)
             throw new ArgumentOutOfRangeException(nameof(statusCode));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestCount);
 
-        Interlocked.Exchange(ref _nextStatusState, new NextStatusState(requestCount, (int)statusCode));
+        Interlocked.Exchange(
+            ref _nextStatusState,
+            new NextStatusState(requestCount, (int)statusCode, contentRange));
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(
@@ -147,13 +157,16 @@ public sealed class StubZipServer : HttpMessageHandler
             if (delayTicks > 0)
                 await Task.Delay(TimeSpan.FromTicks(delayTicks), cancellationToken).ConfigureAwait(false);
 
-            var statusCode = TryConsumeNextStatusCode();
-            if (statusCode != 0)
+            var nextStatus = TryConsumeNextStatusCode();
+            if (nextStatus is not null)
             {
-                return new HttpResponseMessage((HttpStatusCode)statusCode)
+                var httpResponse = new HttpResponseMessage((HttpStatusCode)nextStatus.StatusCode)
                 {
                     Content = new ByteArrayContent([])
                 };
+                if (nextStatus.ContentRange is not null)
+                    httpResponse.Content.Headers.ContentRange = nextStatus.ContentRange;
+                return httpResponse;
             }
 
             if (Interlocked.Exchange(ref _changeEtagOnNextRequest, 0) == 1)
@@ -308,17 +321,17 @@ public sealed class StubZipServer : HttpMessageHandler
         }
     }
 
-    private int TryConsumeNextStatusCode()
+    private NextStatusState? TryConsumeNextStatusCode()
     {
         while (true)
         {
             var current = Volatile.Read(ref _nextStatusState);
             if (current.Count <= 0)
-                return 0;
+                return null;
 
             var updated = current with { Count = current.Count - 1 };
             if (ReferenceEquals(Interlocked.CompareExchange(ref _nextStatusState, updated, current), current))
-                return current.StatusCode;
+                return current;
         }
     }
 

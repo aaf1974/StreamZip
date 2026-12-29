@@ -383,6 +383,9 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         long maxBufferLength,
         CancellationToken cancellationToken)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(maxBufferLength);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxBufferLength, int.MaxValue);
+
         var declaredLength = response.Content.Headers.ContentLength;
         if (declaredLength > maxBufferLength)
         {
@@ -392,33 +395,69 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
         await using var source = await response.Content.ReadAsStreamAsync(cancellationToken)
             .ConfigureAwait(false);
-        var initialCapacity = declaredLength is > 0 and <= int.MaxValue
-            ? (int)declaredLength.Value
-            : 0;
-        using var destination = new MemoryStream(initialCapacity);
 
-        var buffer = new byte[FallbackReadBufferSize];
-        while (true)
+        var maxLength = (int)maxBufferLength;
+        var buffer = Array.Empty<byte>();
+        var length = 0;
+
+        var readBuffer = ArrayPool<byte>.Shared.Rent(FallbackReadBufferSize);
+        try
         {
-            var read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-            if (read == 0)
-                break;
-
-            if (destination.Length + read > maxBufferLength)
+            while (true)
             {
-                throw new InvalidDataException(
-                    $"The remote file exceeds MaxBufferLength ({maxBufferLength} bytes).");
-            }
+                cancellationToken.ThrowIfCancellationRequested();
 
-            await destination.WriteAsync(buffer.AsMemory(0, read), cancellationToken)
-                .ConfigureAwait(false);
+                var remaining = maxLength - length;
+                var readSize = (int)Math.Min(FallbackReadBufferSize, (long)remaining + 1);
+
+                var read = await source.ReadAsync(readBuffer.AsMemory(0, readSize), cancellationToken)
+                    .ConfigureAwait(false);
+
+                if (read == 0)
+                    break;
+
+                if (read > remaining)
+                {
+                    throw new InvalidDataException(
+                        $"The remote file exceeds MaxBufferLength ({maxBufferLength} bytes).");
+                }
+
+                var requiredLength = length + read;
+
+                if (requiredLength > buffer.Length)
+                {
+                    var doubledCapacity = (long)buffer.Length * 2;
+
+                    var newCapacity = buffer.Length == 0
+                        ? Math.Min(maxLength,
+                            Math.Max(requiredLength, Math.Min(FallbackReadBufferSize, maxLength)))
+                        : Math.Min(maxLength,
+                            Math.Max(requiredLength, doubledCapacity));
+
+                    var expanded = new byte[(int)newCapacity];
+                    buffer.AsSpan(0, length).CopyTo(expanded);
+                    buffer = expanded;
+                }
+
+                readBuffer.AsSpan(0, read).CopyTo(buffer.AsSpan(length));
+                length = requiredLength;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(readBuffer);
         }
 
-        if (!destination.TryGetBuffer(out var segment) || segment.Array is null)
-            throw new InvalidOperationException("Failed to obtain the fallback buffer.");
+        if (length == buffer.Length)
+            return (buffer, length);
 
-        return (segment.Array, checked((int)destination.Length));
+        if (length == 0)
+            return (Array.Empty<byte>(), 0);
+
+        Array.Resize(ref buffer, length);
+        return (buffer, length);
     }
+
 
     private sealed record RemoteFile(
         long? Length,
@@ -511,7 +550,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             }
 
             var initialRangeBuffer = Volatile.Read(ref _initialRangeBuffer);
-            
+
             var cacheEnd = hasKnownInitialRangeStart
                 ? _initialRangeStart + initialRangeBuffer.LongLength
                 : -1;
