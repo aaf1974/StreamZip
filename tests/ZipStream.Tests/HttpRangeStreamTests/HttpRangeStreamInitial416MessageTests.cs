@@ -1,12 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
+using ZipStream.Tests.TestData;
 
 namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamInitial416MessageTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Fact(DisplayName = "CreateAsync reports Empty file when initial 416 has Content-Range bytes */0")]
     public async Task CreateAsync_ReportsExactEmptyFileMessage_WhenContentRangeIsZero()
     {
@@ -20,7 +19,7 @@ public sealed class HttpRangeStreamInitial416MessageTests
         using var client = new HttpClient(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(client, FileUri, new RemoteZipOptions()));
+            HttpRangeStream.CreateAsync(client, TestFiles.FileUri, new RemoteZipOptions()));
 
         Assert.Equal("Empty file", exception.Message);
         Assert.Equal(1, handler.CallCount);
@@ -35,7 +34,7 @@ public sealed class HttpRangeStreamInitial416MessageTests
         using var client = new HttpClient(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(client, FileUri, new RemoteZipOptions()));
+            HttpRangeStream.CreateAsync(client, TestFiles.FileUri, new RemoteZipOptions()));
 
         Assert.Equal(
             "Server does not support suffix range",
@@ -58,7 +57,7 @@ public sealed class HttpRangeStreamInitial416MessageTests
         using var client = new HttpClient(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(client, FileUri, new RemoteZipOptions()));
+            HttpRangeStream.CreateAsync(client, TestFiles.FileUri, new RemoteZipOptions()));
 
         Assert.Equal(
             $"Suffix range not satisfiable for file of size {fileSize}",

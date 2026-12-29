@@ -1,12 +1,12 @@
 using System.Net;
 using System.Net.Http.Headers;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure.Streams;
 
 namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamRetryAndFallbackTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Fact(DisplayName = "CreateAsync reports an empty file for an initial 416 with Content-Range bytes */0")]
     public async Task CreateAsync_ReportsEmptyFile_WhenInitial416HasZeroLength()
     {
@@ -20,7 +20,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
         using var client = new HttpClient(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(client, FileUri, new RemoteZipOptions { TailSize = 128 }));
+            HttpRangeStream.CreateAsync(client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 128 }));
 
         Assert.Contains("Empty file", exception.Message);
         Assert.Equal(1, handler.CallCount);
@@ -35,7 +35,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
         using var client = new HttpClient(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(client, FileUri, new RemoteZipOptions { TailSize = 128 }));
+            HttpRangeStream.CreateAsync(client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 128 }));
 
         Assert.Contains("does not support", exception.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(1, handler.CallCount);
@@ -54,7 +54,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
         using var client = new HttpClient(handler);
 
         var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(client, FileUri, new RemoteZipOptions { TailSize = 128 }));
+            HttpRangeStream.CreateAsync(client, TestFiles.FileUri, new RemoteZipOptions { TailSize = 128 }));
 
         Assert.Contains("42", exception.Message);
         Assert.Contains("not satisfiable", exception.Message, StringComparison.OrdinalIgnoreCase);
@@ -75,7 +75,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             HttpRangeStream.CreateAsync(
                 client,
-                FileUri,
+                TestFiles.FileUri,
                 new RemoteZipOptions { MaxBufferLength = 3 }));
 
         Assert.Equal(1, handler.CallCount);
@@ -96,7 +96,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             HttpRangeStream.CreateAsync(
                 client,
-                FileUri,
+                TestFiles.FileUri,
                 new RemoteZipOptions { MaxBufferLength = 3 }));
 
         Assert.Null(handler.LastResponseContentLength);
@@ -214,7 +214,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
         using var client = new HttpClient(handler);
         var (stream, file) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128, MaxRetries = 1 });
 
         await using (stream)
@@ -227,7 +227,7 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
     private static Task<(HttpRangeStream Stream, IRemoteFile File)> CreateInitializedStreamAsync(
         HttpClient client,
         RemoteZipOptions options) =>
-        HttpRangeStream.CreateAsync(client, FileUri, options);
+        HttpRangeStream.CreateAsync(client, TestFiles.FileUri, options);
 
     private static HttpResponseMessage CreatePartialResponse(
         long from,
@@ -266,40 +266,4 @@ public sealed class HttpRangeStreamRetryAndFallbackTests
         }
     }
 
-    private sealed class ChunkedReadStream(byte[] content, int chunkSize) : Stream
-    {
-        private int _position;
-
-        public int BytesRead => _position;
-        public override bool CanRead => true;
-        public override bool CanSeek => false;
-        public override bool CanWrite => false;
-        public override long Length => throw new NotSupportedException();
-        public override long Position
-        {
-            get => throw new NotSupportedException();
-            set => throw new NotSupportedException();
-        }
-
-        public override ValueTask<int> ReadAsync(
-            Memory<byte> buffer,
-            CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var count = Math.Min(Math.Min(buffer.Length, chunkSize), content.Length - _position);
-            if (count == 0)
-                return ValueTask.FromResult(0);
-
-            content.AsMemory(_position, count).CopyTo(buffer);
-            _position += count;
-            return ValueTask.FromResult(count);
-        }
-
-        public override int Read(byte[] buffer, int offset, int count) =>
-            throw new NotSupportedException();
-        public override void Flush() => throw new NotSupportedException();
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-    }
 }

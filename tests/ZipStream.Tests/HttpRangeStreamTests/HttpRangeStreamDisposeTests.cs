@@ -1,11 +1,11 @@
 using System.Net;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure.Http;
 
 namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamDisposeTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Fact(DisplayName = "DisposeAsync cancels an active ReadAsync promptly")]
     public async Task DisposeAsync_CancelsActiveRead()
     {
@@ -25,7 +25,7 @@ public sealed class HttpRangeStreamDisposeTests
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128, ReadTimeout = TimeSpan.FromSeconds(30) });
 
         var readTask = stream.ReadAsync(new byte[4]).AsTask();
@@ -84,15 +84,58 @@ public sealed class HttpRangeStreamDisposeTests
         stream.Dispose();
 
         // HttpClient remains usable after the stream has been disposed.
-        using var response = await client.GetAsync(FileUri);
+        using var response = await client.GetAsync(TestFiles.FileUri);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact(DisplayName = "Dispose clears caches and marks stream disposed")]
+    public async Task Dispose_ReleasesResourcesAndMarksDisposed()
+    {
+        using var client = new HttpClient(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([1, 2, 3])
+            })));
+
+        var (stream, _) = await CreateFallbackStreamAsync(client);
+
+        stream.Dispose();
+
+        Assert.True(stream.FallbackCache.IsEmpty);
+        Assert.True(stream.InitialRangeCache.IsEmpty);
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+            await stream.ReadAsync(new byte[1]));
+    }
+
+    [Fact(DisplayName = "Mixing Dispose and DisposeAsync is idempotent in any order")]
+    public async Task DisposeAndDisposeAsync_AreMutuallyIdempotent()
+    {
+        using var client = new HttpClient(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent([1, 2, 3])
+            })));
+
+        var (stream1, _) = await CreateFallbackStreamAsync(client);
+        stream1.Dispose();
+        await stream1.DisposeAsync();
+        stream1.Dispose();
+
+        var (stream2, _) = await CreateFallbackStreamAsync(client);
+        await stream2.DisposeAsync();
+        stream2.Dispose();
+        await stream2.DisposeAsync();
+
+        Assert.True(stream1.FallbackCache.IsEmpty);
+        Assert.True(stream2.FallbackCache.IsEmpty);
     }
 
     private static async Task<(HttpRangeStream Stream, IRemoteFile File)> CreateFallbackStreamAsync(
         HttpClient client) =>
         await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { MaxBufferLength = 16 });
 
     private static HttpResponseMessage CreatePartialResponse(
@@ -109,15 +152,4 @@ public sealed class HttpRangeStreamDisposeTests
             new System.Net.Http.Headers.ContentRangeHeaderValue(from, to, totalLength);
         return response;
     }
-
-    private sealed class StubHttpMessageHandler(
-        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
-        : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken) =>
-            send(request, cancellationToken);
-    }
-
 }

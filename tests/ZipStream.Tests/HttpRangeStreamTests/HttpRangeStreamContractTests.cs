@@ -1,12 +1,12 @@
 using System.Net;
 using System.Net.Http.Headers;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure.Http;
 
 namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamContractTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Fact(DisplayName = "CreateAsync requests a suffix range even when the file is shorter than TailSize")]
     public async Task CreateAsync_RequestsSuffixRange_WhenFileIsShorterThanTailSize()
     {
@@ -20,7 +20,7 @@ public sealed class HttpRangeStreamContractTests
         using var client = new HttpClient(handler);
         var (stream, file) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128 });
 
         await using (stream)
@@ -42,7 +42,7 @@ public sealed class HttpRangeStreamContractTests
     public async Task ReadAsync_SendsIfRangeAndIdentityEncoding_OnEveryRequest()
     {
         var requests = new List<(string? Range, string? IfRange, string[] Encodings)>();
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((request, callNumber) =>
         {
             requests.Add((
                 request.Headers.Range?.ToString(),
@@ -82,7 +82,7 @@ public sealed class HttpRangeStreamContractTests
         var lastModified = new DateTimeOffset(2025, 2, 3, 4, 5, 6, TimeSpan.Zero);
         DateTimeOffset? observedIfRange = null;
 
-        var handler = new StubHttpMessageHandler((request, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((request, callNumber) =>
         {
             var response = callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
@@ -99,7 +99,7 @@ public sealed class HttpRangeStreamContractTests
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128, MaxRetries = 0 });
 
         await using (stream)
@@ -111,30 +111,33 @@ public sealed class HttpRangeStreamContractTests
         }
     }
 
-    [Fact(DisplayName = "CreateAsync rejects a 206 response without Content-Range")]
-    public async Task CreateAsync_ThrowsInvalidDataException_WhenContentRangeIsMissing()
+    [Fact(DisplayName = "CreateAsync accepts a 206 response without Content-Range")]
+    public async Task CreateAsync_AcceptsInitial206_WhenContentRangeIsMissing()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent)
             {
                 Content = new ByteArrayContent([1, 2, 3])
             }));
 
         using var client = new HttpClient(handler);
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client,
+            TestFiles.FileUri,
+            new RemoteZipOptions { TailSize = 128, MaxRetries = 2 });
 
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
-            HttpRangeStream.CreateAsync(
-                client,
-                FileUri,
-                new RemoteZipOptions { TailSize = 128, MaxRetries = 2 }));
-
-        Assert.Equal(1, handler.CallCount);
+        await using (stream)
+        {
+            Assert.Equal(new byte[] { 1, 2, 3 }, stream.InitialRangeCache.ToArray());
+            Assert.Equal(-1, stream.InitialRangeStart);
+            Assert.Equal(1, handler.CallCount);
+        }
     }
 
     [Fact(DisplayName = "ReadAsync rejects a 206 response whose Content-Range starts at the wrong offset")]
     public async Task ReadAsync_ThrowsInvalidDataException_WhenContentRangeStartsAtWrongOffset()
     {
-        var handler = new StubHttpMessageHandler((_, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
             Task.FromResult(callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
                 : CreatePartialResponse(1, 4, 10, [1, 2, 3, 4])));
@@ -152,7 +155,7 @@ public sealed class HttpRangeStreamContractTests
     [Fact(DisplayName = "ReadAsync does not retry when the 206 Content-Range is invalid")]
     public async Task ReadAsync_DoesNotRetry_WhenContentRangeIsInvalid()
     {
-        var handler = new StubHttpMessageHandler((_, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
             Task.FromResult(callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
                 : CreatePartialResponse(1, 4, 10, [1, 2, 3, 4])));
@@ -160,7 +163,7 @@ public sealed class HttpRangeStreamContractTests
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128, MaxRetries = 2 });
 
         await using (stream)
@@ -177,7 +180,7 @@ public sealed class HttpRangeStreamContractTests
     [Fact(DisplayName = "ReadAsync returns the bytes from a short 206 range and then reports EOF")]
     public async Task ReadAsync_ReturnsShortRangeThenEof_WhenLengthIsUnknown()
     {
-        var handler = new StubHttpMessageHandler((_, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
             Task.FromResult(callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
                 : CreatePartialResponse(0, 1, 10, [1, 2])));
@@ -221,7 +224,7 @@ public sealed class HttpRangeStreamContractTests
     [Fact(DisplayName = "CreateAsync propagates HttpRequestException for a 404 response")]
     public async Task CreateAsync_ThrowsHttpRequestException_WhenServerReturns404()
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound)));
 
         using var client = new HttpClient(handler);
@@ -229,7 +232,7 @@ public sealed class HttpRangeStreamContractTests
         var exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
             HttpRangeStream.CreateAsync(
                 client,
-                FileUri,
+                TestFiles.FileUri,
                 new RemoteZipOptions { TailSize = 128, MaxRetries = 0 }));
 
         Assert.Equal(HttpStatusCode.NotFound, exception.StatusCode);
@@ -239,7 +242,7 @@ public sealed class HttpRangeStreamContractTests
         HttpClient client) =>
         HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128, MaxRetries = 0 });
 
     private static HttpResponseMessage CreatePartialResponse(
@@ -255,20 +258,5 @@ public sealed class HttpRangeStreamContractTests
         response.Content.Headers.ContentRange =
             new ContentRangeHeaderValue(from, to, totalLength);
         return response;
-    }
-
-    private sealed class StubHttpMessageHandler(
-        Func<HttpRequestMessage, int, Task<HttpResponseMessage>> send)
-        : HttpMessageHandler
-    {
-        public int CallCount { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
-        {
-            CallCount++;
-            return send(request, CallCount);
-        }
     }
 }

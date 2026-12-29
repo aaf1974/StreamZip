@@ -39,6 +39,62 @@ public sealed class HttpRangeStreamCreateAsyncTests
         Assert.Equal(1, handler.CallCount);
     }
 
+
+    [Fact(DisplayName = "CreateAsync accepts an initial 206 without Content-Range and preserves its unknown-offset tail cache")]
+    public async Task CreateAsync_AcceptsInitial206WithoutContentRange()
+    {
+        var lastModified = new DateTimeOffset(2025, 4, 5, 6, 7, 8, TimeSpan.Zero);
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent([11, 22, 33, 44])
+            };
+            response.Headers.ETag = new EntityTagHeaderValue("\"cors-v1\"");
+            response.Content.Headers.LastModified = lastModified;
+            return Task.FromResult(response);
+        });
+
+        using var client = new HttpClient(handler);
+        var (stream, file) = await HttpRangeStream.CreateAsync(
+            client,
+            new Uri("https://example.test/archive.zip"),
+            new RemoteZipOptions { TailSize = 4 });
+
+        await using (stream)
+        {
+            Assert.Equal("\"cors-v1\"", file.ETag);
+            Assert.Equal(lastModified, file.LastModified);
+            Assert.Equal(new byte[] { 11, 22, 33, 44 }, stream.InitialRangeCache.ToArray());
+            Assert.Equal(-1, stream.InitialRangeStart);
+            Assert.Equal(1, handler.CallCount);
+        }
+    }
+
+    [Fact(DisplayName = "CreateAsync rejects an initial 206 body larger than TailSize while streaming")]
+    public async Task CreateAsync_ThrowsWhenInitial206BodyExceedsTailSize()
+    {
+        var handler = new StubHttpMessageHandler((_, _) =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent([1, 2, 3, 4, 5, 6, 7, 8])
+            };
+            response.Content.Headers.ContentRange = new ContentRangeHeaderValue(0, 7, 8);
+            return Task.FromResult(response);
+        });
+
+        using var client = new HttpClient(handler);
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            HttpRangeStream.CreateAsync(
+                client,
+                new Uri("https://example.test/archive.zip"),
+                new RemoteZipOptions { TailSize = 4 }));
+
+        Assert.Contains("TailSize", exception.Message);
+        Assert.Equal(1, handler.CallCount);
+    }
+
     [Fact(DisplayName = "CreateAsync uses the in-memory fallback when the first request responds with 200 OK")]
     public async Task CreateAsync_UsesFallback_WhenFirstRequestReturns200()
     {

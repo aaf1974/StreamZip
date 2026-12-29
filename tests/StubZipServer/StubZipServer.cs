@@ -15,7 +15,10 @@ public sealed class StubZipServer : HttpMessageHandler
         string? AcceptEncoding);
 
     private sealed record DelayedRequestState(int Count, long DelayTicks);
-    private sealed record NextStatusState(int Count, int StatusCode);
+    private sealed record NextStatusState(
+        int Count,
+        int StatusCode,
+        ContentRangeHeaderValue? ContentRange);
 
     private byte[] _content;
     private readonly object _headerLogLock = new();
@@ -30,7 +33,7 @@ public sealed class StubZipServer : HttpMessageHandler
     private int _returnFullBodyOnNextRequest;
     private int _truncateNextRangeResponseTo = -1;
     private DelayedRequestState _delayedRequestState = new(0, 0);
-    private NextStatusState _nextStatusState = new(0, 0);
+    private NextStatusState _nextStatusState = new(0, 0, null);
 
     public StubZipServer(byte[] content)
     {
@@ -43,6 +46,12 @@ public sealed class StubZipServer : HttpMessageHandler
 
     /// <summary>Gets or sets whether 206 responses expose Content-Range. Defaults to <see langword="true"/>.</summary>
     public bool ExposeContentRange { get; set; } = true;
+
+    /// <summary>Gets or sets whether responses expose an ETag. Defaults to <see langword="true"/>.</summary>
+    public bool ExposeETag { get; set; } = true;
+
+    /// <summary>Gets or sets the Last-Modified value returned with response content, when configured.</summary>
+    public DateTimeOffset? LastModified { get; set; }
 
     /// <summary>Gets the total number of requests received.</summary>
     public int Requests => Volatile.Read(ref _requests);
@@ -102,17 +111,30 @@ public sealed class StubZipServer : HttpMessageHandler
     }
 
     /// <summary>Returns the specified status code for the next request without serving a file body.</summary>
-    public void ReturnStatusCodeOnNextRequest(HttpStatusCode statusCode) =>
-        ReturnStatusCodeForNextRequests(statusCode, requestCount: 1);
+    public void ReturnStatusCodeOnNextRequest(
+        HttpStatusCode statusCode,
+        ContentRangeHeaderValue? contentRange = null) =>
+        ReturnStatusCodeForNextRequests(statusCode, requestCount: 1, contentRange: contentRange);
 
-    /// <summary>Returns the specified status code for each of the next <paramref name="requestCount"/> requests.</summary>
-    public void ReturnStatusCodeForNextRequests(HttpStatusCode statusCode, int requestCount)
+    /// <summary>
+    /// Returns the specified status code for each of the next <paramref name="requestCount"/> requests.
+    /// </summary>
+    /// <remarks>
+    /// When <paramref name="contentRange"/> is specified, the same <c>Content-Range</c> header value
+    /// is attached to every response in the series.
+    /// </remarks>
+    public void ReturnStatusCodeForNextRequests(
+        HttpStatusCode statusCode,
+        int requestCount,
+        ContentRangeHeaderValue? contentRange = null)
     {
         if ((int)statusCode is < 100 or > 599)
             throw new ArgumentOutOfRangeException(nameof(statusCode));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(requestCount);
 
-        Interlocked.Exchange(ref _nextStatusState, new NextStatusState(requestCount, (int)statusCode));
+        Interlocked.Exchange(
+            ref _nextStatusState,
+            new NextStatusState(requestCount, (int)statusCode, contentRange));
     }
 
     protected override async Task<HttpResponseMessage> SendAsync(
@@ -141,13 +163,16 @@ public sealed class StubZipServer : HttpMessageHandler
             if (delayTicks > 0)
                 await Task.Delay(TimeSpan.FromTicks(delayTicks), cancellationToken).ConfigureAwait(false);
 
-            var statusCode = TryConsumeNextStatusCode();
-            if (statusCode != 0)
+            var nextStatus = TryConsumeNextStatusCode();
+            if (nextStatus is not null)
             {
-                return new HttpResponseMessage((HttpStatusCode)statusCode)
+                var httpResponse = new HttpResponseMessage((HttpStatusCode)nextStatus.StatusCode)
                 {
                     Content = new ByteArrayContent([])
                 };
+                if (nextStatus.ContentRange is not null)
+                    httpResponse.Content.Headers.ContentRange = nextStatus.ContentRange;
+                return httpResponse;
             }
 
             if (Interlocked.Exchange(ref _changeEtagOnNextRequest, 0) == 1)
@@ -194,20 +219,23 @@ public sealed class StubZipServer : HttpMessageHandler
 
             byte[] body;
             int contentLength;
-            EntityTagHeaderValue etag;
+            EntityTagHeaderValue? etag;
             lock (_contentLock)
             {
                 body = new byte[count];
                 Buffer.BlockCopy(_content, checked((int)start), body, 0, count);
                 contentLength = _content.Length;
-                etag = CreateETag(_etagVersion);
+                etag = ExposeETag ? CreateETag(_etagVersion) : null;
             }
 
             var response = new HttpResponseMessage(HttpStatusCode.PartialContent)
             {
                 Content = new ByteArrayContent(body)
             };
-            response.Headers.ETag = etag;
+            if (etag is not null)
+                response.Headers.ETag = etag;
+            if (LastModified is DateTimeOffset lastModified)
+                response.Content.Headers.LastModified = lastModified;
 
             if (ExposeContentRange)
                 response.Content.Headers.ContentRange = new ContentRangeHeaderValue(start, end, contentLength);
@@ -224,18 +252,22 @@ public sealed class StubZipServer : HttpMessageHandler
     private HttpResponseMessage CreateFullResponse()
     {
         byte[] body;
-        EntityTagHeaderValue etag;
+        EntityTagHeaderValue? etag;
         lock (_contentLock)
         {
             body = _content.ToArray();
-            etag = CreateETag(_etagVersion);
+            etag = ExposeETag ? CreateETag(_etagVersion) : null;
         }
 
         var response = new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new ByteArrayContent(body)
         };
-        response.Headers.ETag = etag;
+        if (etag is not null)
+            response.Headers.ETag = etag;
+        if (LastModified is DateTimeOffset lastModified)
+            response.Content.Headers.LastModified = lastModified;
+
         Interlocked.Add(ref _bytesServed, body.Length);
         return response;
     }
@@ -295,17 +327,17 @@ public sealed class StubZipServer : HttpMessageHandler
         }
     }
 
-    private int TryConsumeNextStatusCode()
+    private NextStatusState? TryConsumeNextStatusCode()
     {
         while (true)
         {
             var current = Volatile.Read(ref _nextStatusState);
             if (current.Count <= 0)
-                return 0;
+                return null;
 
             var updated = current with { Count = current.Count - 1 };
             if (ReferenceEquals(Interlocked.CompareExchange(ref _nextStatusState, updated, current), current))
-                return current.StatusCode;
+                return current;
         }
     }
 
@@ -340,7 +372,12 @@ public sealed class StubZipServer : HttpMessageHandler
             new ContentRangeHeaderValue(_content.LongLength);
 
         lock (_contentLock)
-            response.Headers.ETag = CreateETag(_etagVersion);
+        {
+            if (ExposeETag)
+                response.Headers.ETag = CreateETag(_etagVersion);
+        }
+        if (LastModified is DateTimeOffset lastModified)
+            response.Content.Headers.LastModified = lastModified;
 
         return response;
     }

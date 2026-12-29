@@ -13,7 +13,10 @@ public sealed class RemoteZipOptions
     /// <summary>Gets the timeout applied to each network operation. Defaults to 30 seconds.</summary>
     public TimeSpan ReadTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Gets the maximum number of retries. Defaults to three.</summary>
+    /// <summary>
+    /// Gets the maximum number of retries. Defaults to three. Retry delays are 200 ms,
+    /// 500 ms, and 1 s; for retry attempts beyond the third, the 1 s delay is reused.
+    /// </summary>
     public int MaxRetries { get; init; } = 3;
 
     /// <summary>Gets the maximum permitted fallback buffer size (greater than zero and no greater than <see cref="int.MaxValue"/>). Defaults to 1 GiB.</summary>

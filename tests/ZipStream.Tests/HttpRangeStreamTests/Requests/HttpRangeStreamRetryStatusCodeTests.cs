@@ -1,11 +1,11 @@
 using System.Net;
+using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure.Http;
 
-namespace ZipStream.Tests.HttpRangeStreamTests;
+namespace ZipStream.Tests.HttpRangeStreamTests.Requests;
 
 public sealed class HttpRangeStreamRetryStatusCodeTests
 {
-    private static readonly Uri FileUri = new("https://example.test/archive.zip");
-
     [Theory(DisplayName = "CreateAsync preserves the actual 5xx status code after exhausting retries")]
     [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.BadGateway)]
@@ -14,7 +14,7 @@ public sealed class HttpRangeStreamRetryStatusCodeTests
     public async Task CreateAsync_ThrowsHttpRequestExceptionWithActualStatusCode_AfterRetries(
         HttpStatusCode statusCode)
     {
-        var handler = new StubHttpMessageHandler((_, _) =>
+        var handler = new StubCallCountHttpMessageHandler((_, _) =>
             Task.FromResult(new HttpResponseMessage(statusCode)));
 
         using var client = new HttpClient(handler);
@@ -22,7 +22,7 @@ public sealed class HttpRangeStreamRetryStatusCodeTests
         var exception = await Assert.ThrowsAsync<HttpRequestException>(() =>
             HttpRangeStream.CreateAsync(
                 client,
-                FileUri,
+                TestFiles.FileUri,
                 new RemoteZipOptions
                 {
                     TailSize = 128,
@@ -42,7 +42,7 @@ public sealed class HttpRangeStreamRetryStatusCodeTests
     public async Task ReadAsync_ThrowsHttpRequestExceptionWithActualStatusCode_AfterRetries(
         HttpStatusCode statusCode)
     {
-        var handler = new StubHttpMessageHandler((_, callNumber) =>
+        var handler = new StubCallCountHttpMessageHandler((_, callNumber) =>
             Task.FromResult(callNumber == 1
                 ? CreatePartialResponse(8, 9, 10, [8, 9])
                 : new HttpResponseMessage(statusCode)));
@@ -50,7 +50,7 @@ public sealed class HttpRangeStreamRetryStatusCodeTests
         using var client = new HttpClient(handler);
         var (stream, _) = await HttpRangeStream.CreateAsync(
             client,
-            FileUri,
+            TestFiles.FileUri,
             new RemoteZipOptions
             {
                 TailSize = 128,
@@ -80,19 +80,5 @@ public sealed class HttpRangeStreamRetryStatusCodeTests
         response.Content.Headers.ContentRange =
             new System.Net.Http.Headers.ContentRangeHeaderValue(from, to, totalLength);
         return response;
-    }
-
-    private sealed class StubHttpMessageHandler(
-        Func<HttpRequestMessage, int, Task<HttpResponseMessage>> send) : HttpMessageHandler
-    {
-        public int CallCount { get; private set; }
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
-        {
-            CallCount++;
-            return send(request, CallCount);
-        }
     }
 }
