@@ -57,7 +57,7 @@ public sealed class MvpFixtureManifestTests
         // Assert
         Assert.Equal(4, manifest.Archives.Count);
         Assert.Equal(manifest.Archives.Count, actualArchives.Count);
-        
+
         foreach (var actualArchive in actualArchives)
         {
             var archiveManifest = actualArchive.Manifest;
