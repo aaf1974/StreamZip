@@ -1,13 +1,15 @@
 using ZipStream.Testing;
 using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests;
 
 /// <summary>
 /// Property-based tests for the fundamental transport invariant:
 /// a sequence of ReadAsync calls (with arbitrary buffer sizes and in arbitrary modes)
 /// produces exactly the same bytes as reading the local source array.
 /// </summary>
+[Trait(TestTraits.Category, TestTraits.Integration)]
 public sealed class HttpRangeStreamPropertyTests
 {
     private const int BaseSeed = 0x5EED_2026;

@@ -3,7 +3,7 @@ using System.Net.Http.Headers;
 using ZipStream.Tests.TestData;
 using ZipStream.Tests.TestInfrastructure.Http;
 
-namespace ZipStream.Tests.HttpRangeStreamTests;
+namespace ZipStream.Tests.HttpRangeStreamTests.Contract;
 
 public sealed class HttpRangeStreamContractTests
 {

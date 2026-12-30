@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using ZipStream.Testing;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.InfrastructureTests;
 
 public sealed class StubZipServerTests
 {

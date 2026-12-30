@@ -1,7 +1,7 @@
 using System.Net;
 using ZipStream.Tests.TestData;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamCapabilitiesTests
 {

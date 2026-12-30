@@ -1,11 +1,13 @@
 using System.Net;
 using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure;
 using ZipStream.Tests.TestInfrastructure.Http;
 
-namespace ZipStream.Tests.HttpRangeStreamTests.Requests;
+namespace ZipStream.Tests.HttpRangeStreamTests.Retry;
 
 public sealed class HttpRangeStreamRetryStatusCodeTests
 {
+    [Trait(TestTraits.Category, TestTraits.Slow)]
     [Theory(DisplayName = "CreateAsync preserves the actual 5xx status code after exhausting retries")]
     [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.BadGateway)]
@@ -34,6 +36,7 @@ public sealed class HttpRangeStreamRetryStatusCodeTests
     }
 
 
+    [Trait(TestTraits.Category, TestTraits.Slow)]
     [Theory(DisplayName = "ReadAsync preserves the actual 5xx status code after exhausting retries")]
     [InlineData(HttpStatusCode.InternalServerError)]
     [InlineData(HttpStatusCode.BadGateway)]

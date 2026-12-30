@@ -5,7 +5,7 @@ using ZipStream.Tests.TestData;
 using ZipStream.Tests.TestInfrastructure.Http;
 using ZipStream.Tests.TestInfrastructure.Streams;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamConnectionTests
 {
