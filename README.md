@@ -8,7 +8,9 @@ Reading remote ZIP/ZIP64 archives via HTTP Range requests (.NET 8, BCL only).
 
 ## Status
 
-In development. Iteration 2.5: Transport
+In development:
+Iteration 2.5: Transport
+**Iteration 3**: End-to-End Scenario — Reading the Tail and Locating EOCD
 
 ## Installation
 

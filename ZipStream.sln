@@ -32,6 +32,7 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution 
 		Directory.Build.props = Directory.Build.props
 		global.json = global.json
 		README.md = README.md
+		README.ru.md = README.ru.md
 	EndProjectSection
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ZipStream", "src\ZipStream\ZipStream.csproj", "{703ED5AF-6CB5-4852-B456-D67C693D91C9}"

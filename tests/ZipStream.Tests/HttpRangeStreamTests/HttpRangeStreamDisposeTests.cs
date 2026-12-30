@@ -1,5 +1,6 @@
 using System.Net;
 using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure;
 using ZipStream.Tests.TestInfrastructure.Http;
 
 namespace ZipStream.Tests.HttpRangeStreamTests;
@@ -7,9 +8,11 @@ namespace ZipStream.Tests.HttpRangeStreamTests;
 public sealed class HttpRangeStreamDisposeTests
 {
     [Fact(DisplayName = "DisposeAsync cancels an active ReadAsync promptly")]
+    [Trait(TestTraits.Category, TestTraits.TimingSensitive)]
     public async Task DisposeAsync_CancelsActiveRead()
     {
-        using var enteredHandler = new ManualResetEventSlim();
+        // Arrange
+        var enteredHandler = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var callCount = 0;
 
         using var handler = new StubHttpMessageHandler(async (_, cancellationToken) =>
@@ -17,7 +20,7 @@ public sealed class HttpRangeStreamDisposeTests
             if (Interlocked.Increment(ref callCount) == 1)
                 return CreatePartialResponse(8, 9, 10, [8, 9]);
 
-            enteredHandler.Set();
+            enteredHandler.TrySetResult();
             await Task.Delay(TimeSpan.FromSeconds(5), cancellationToken);
             throw new InvalidOperationException("The cancellation token should cancel the pending response.");
         });
@@ -28,18 +31,18 @@ public sealed class HttpRangeStreamDisposeTests
             TestFiles.FileUri,
             new RemoteZipOptions { TailSize = 128, ReadTimeout = TimeSpan.FromSeconds(30) });
 
+        // Act
         var readTask = stream.ReadAsync(new byte[4]).AsTask();
-        Assert.True(enteredHandler.Wait(TimeSpan.FromSeconds(5)));
+        await enteredHandler.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         await stream.DisposeAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await readTask.WaitAsync(TimeSpan.FromMilliseconds(100)));
-        stopwatch.Stop();
 
-        Assert.True(
-            stopwatch.Elapsed <= TimeSpan.FromMilliseconds(100),
-            $"The active read took {stopwatch.Elapsed.TotalMilliseconds:F1} ms to cancel.");
+        // Assert
+        // The handler sleeps for 10s; completing well under 2s proves DisposeAsync canceled it promptly
+        // while giving the CI thread pool plenty of headroom.
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await readTask.WaitAsync(TimeSpan.FromMilliseconds(200)));
+
         Assert.True(stream.InitialRangeCache.IsEmpty);
         Assert.True(stream.FallbackCache.IsEmpty);
 

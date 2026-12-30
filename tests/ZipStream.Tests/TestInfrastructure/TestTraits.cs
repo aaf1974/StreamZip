@@ -14,4 +14,9 @@ public static class TestTraits
     public const string TimingSensitive = "TimingSensitive";
 
     public const string Integration = "Integration";
+
+
+    public const string Area = "Area";
+
+    public const string EocdLocator = "EocdLocator";
 }
