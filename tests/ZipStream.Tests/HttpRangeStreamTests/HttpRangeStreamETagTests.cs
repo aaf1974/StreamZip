@@ -2,7 +2,7 @@ using System.Net.Http.Headers;
 using ZipStream.Testing;
 using ZipStream.Tests.TestData;
 
-namespace ZipStream.Tests;
+namespace ZipStream.Tests.HttpRangeStreamTests;
 
 public sealed class HttpRangeStreamETagTests
 {

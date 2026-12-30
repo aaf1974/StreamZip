@@ -8,7 +8,7 @@ Reading remote ZIP/ZIP64 archives via HTTP Range requests (.NET 8, BCL only).
 
 ## Status
 
-In development. Iteration 1b: MVP corpus + `StubZipServer`
+In development. Iteration 2.5: Transport
 
 ## Installation
 

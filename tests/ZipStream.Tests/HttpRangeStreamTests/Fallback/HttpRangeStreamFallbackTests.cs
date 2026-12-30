@@ -103,4 +103,71 @@ public sealed class HttpRangeStreamFallbackTests
 
         Assert.Equal(0, handler.CallCount);
     }
+
+    [Fact(DisplayName = "CreateAsync accepts MaxBufferLength equal to Int32.MaxValue without allocating the maximum buffer")]
+    public async Task CreateAsync_MaxBufferLengthIntMaxValue_AcceptedWithoutAllocation()
+    {
+        // Arrange
+        byte[] responseBody = [10, 20, 30, 40];
+
+        using var handler = new SingleResponseHandler(() =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(responseBody)
+            });
+        using var client = new HttpClient(handler);
+
+        // Act
+        var (stream, file) = await HttpRangeStream.CreateAsync(
+            client,
+            TestFiles.FileUri,
+            new RemoteZipOptions { MaxBufferLength = int.MaxValue });
+
+        // Assert
+        await using (stream)
+        {
+            Assert.True(file.DownloadedWholeFile);
+            Assert.Equal(responseBody.Length, file.Length);
+            Assert.Equal(responseBody, stream.FallbackCache.ToArray());
+            Assert.Equal(responseBody.Length, stream.FallbackCache.Length);
+            Assert.Equal(1, handler.CallCount);
+        }
+    }
+
+    [Fact(DisplayName = "CreateAsync accepts MaxBufferLength equal to Int32.MaxValue without allocating the maximum buffer")]
+    public async Task CreateAsync_MaxBufferLengthIntMaxValue_AcceptedWithoutAllocation_GC()
+    {
+        // Arrange
+        byte[] responseBody = [10, 20, 30, 40];
+        const long maxReasonableAllocationBytes = 10 * 1024 * 1024; // 10 MiB ceiling vs 2 GiB int.MaxValue
+
+        using var handler = new SingleResponseHandler(() =>
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(responseBody)
+            });
+        using var client = new HttpClient(handler);
+
+        // Act
+        var allocatedBefore = GC.GetTotalAllocatedBytes(precise: false);
+        var (stream, file) = await HttpRangeStream.CreateAsync(
+            client,
+            TestFiles.FileUri,
+            new RemoteZipOptions { MaxBufferLength = int.MaxValue });
+        var allocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore;
+
+        // Assert
+        await using (stream)
+        {
+            Assert.True(file.DownloadedWholeFile);
+            Assert.Equal(responseBody.Length, file.Length);
+            Assert.Equal(responseBody, stream.FallbackCache.ToArray());
+            Assert.Equal(responseBody.Length, stream.FallbackCache.Length);
+            Assert.Equal(1, handler.CallCount);
+            Assert.True(
+                allocatedBytes < maxReasonableAllocationBytes,
+                $"Expected incremental allocation well below 2 GiB, but process allocated {allocatedBytes} bytes.");
+        }
+    }
+
 }
