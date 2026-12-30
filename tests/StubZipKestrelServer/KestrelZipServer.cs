@@ -14,6 +14,7 @@ public sealed class KestrelZipServer : IAsyncDisposable
 {
     private readonly WebApplication _app;
     private readonly byte[] _content;
+    private readonly string? _contentEncoding;
     private int _requests;
     private long _bytesServed;
     private int _etagVersion = 1;
@@ -24,22 +25,30 @@ public sealed class KestrelZipServer : IAsyncDisposable
     private readonly TaskCompletionSource _firstRequestReceived =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-    private KestrelZipServer(WebApplication app, byte[] content)
+    private KestrelZipServer(WebApplication app, byte[] content, string? contentEncoding)
     {
         _app = app;
         _content = content;
+        _contentEncoding = contentEncoding;
     }
 
     public Uri Address { get; private set; } = null!;
     public int Requests => Volatile.Read(ref _requests);
     public long BytesServed => Interlocked.Read(ref _bytesServed);
 
+    /// <summary>Gets or sets whether 206 responses expose Content-Range.</summary>
+    public bool ExposeContentRange { get; set; } = true;
+
+    /// <summary>Gets or sets the Content-Encoding header for 206 responses.</summary>
+    public string? ContentEncoding { get; set; }
+
     /// <summary>Completes when the server begins handling its first HTTP request.</summary>
     public Task FirstRequestReceived => _firstRequestReceived.Task;
 
     public static async Task<KestrelZipServer> StartAsync(
         byte[] content,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? contentEncoding = null)
     {
         ArgumentNullException.ThrowIfNull(content);
 
@@ -47,7 +56,7 @@ public sealed class KestrelZipServer : IAsyncDisposable
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         var app = builder.Build();
-        var server = new KestrelZipServer(app, content.ToArray());
+        var server = new KestrelZipServer(app, content.ToArray(), contentEncoding);
 
         app.Run(server.HandleRequestAsync);
 
@@ -125,6 +134,8 @@ public sealed class KestrelZipServer : IAsyncDisposable
 
         var etag = CurrentETag;
         context.Response.Headers["ETag"] = etag;
+        if (_contentEncoding is not null)
+            context.Response.Headers.ContentEncoding = _contentEncoding;
         var rangeHeader = context.Request.Headers["Range"].ToString();
         var ifRange = context.Request.Headers["If-Range"].ToString();
 
@@ -145,7 +156,15 @@ public sealed class KestrelZipServer : IAsyncDisposable
         var expectedLength = checked((int)(end - start + 1));
         context.Response.StatusCode = StatusCodes.Status206PartialContent;
         context.Response.Headers["Accept-Ranges"] = "bytes";
-        context.Response.Headers["Content-Range"] = $"bytes {start}-{end}/{_content.LongLength}";
+        if (ExposeContentRange)
+        {
+            context.Response.Headers["Content-Range"] = $"bytes {start}-{end}/{_content.LongLength}";
+        }
+
+        if (ContentEncoding is not null)
+        {
+            context.Response.Headers["Content-Encoding"] = ContentEncoding;
+        }
         context.Response.ContentLength = expectedLength;
 
         var bytesToWrite = truncateTo < 0 ? expectedLength : Math.Min(expectedLength, truncateTo);

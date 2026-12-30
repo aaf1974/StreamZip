@@ -3,7 +3,7 @@ using System.Net.Http.Headers;
 using ZipStream.Testing;
 using ZipStream.Tests.TestInfrastructure;
 
-namespace ZipStream.Tests.Integration;
+namespace ZipStream.Tests.InfrastructureTests;
 
 [Trait(TestTraits.Category, TestTraits.Integration)]
 public sealed class KestrelZipServerTests

@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using ZipStream.Tests.TestData;
 
-namespace ZipStream.Tests.HttpRangeStreamTests;
+namespace ZipStream.Tests.HttpRangeStreamTests.Contract;
 
 public sealed class HttpRangeStreamInitial416MessageTests
 {

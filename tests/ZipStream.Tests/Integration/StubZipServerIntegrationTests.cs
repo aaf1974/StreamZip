@@ -1,10 +1,12 @@
 using System.Net;
 using ZipStream.Testing;
 using ZipStream.Tests.TestData;
+using ZipStream.Tests.TestInfrastructure;
 using ZipStream.Tests.TestInfrastructure.Http;
 
-namespace ZipStream.Tests.HttpRangeStreamTests;
+namespace ZipStream.Tests.Integration;
 
+[Trait(TestTraits.Category, TestTraits.Integration)]
 public sealed class StubZipServerIntegrationTests
 {
     [Fact(DisplayName = "CreateAsync preserves an initial suffix when CORS hides Content-Range")]

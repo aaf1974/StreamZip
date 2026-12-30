@@ -7,6 +7,7 @@ using ZipStream.Tests.TestInfrastructure.Http;
 
 namespace ZipStream.Tests.HttpRangeStreamTests.Retry;
 
+[Trait(TestTraits.Category, TestTraits.Slow)]
 public sealed class HttpRangeStreamRetryTests
 {
     [Fact(DisplayName = "ReadAsync retries after a connection drop and completes the requested range")]
