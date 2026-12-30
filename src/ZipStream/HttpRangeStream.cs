@@ -885,6 +885,69 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     public override void Write(byte[] buffer, int offset, int count) =>
         throw new NotSupportedException();
 
+    /// <summary>
+    /// Reads the exact number of bytes required to fill <paramref name="destination"/> starting at
+    /// <paramref name="from"/> without modifying the stream's <see cref="Position"/>.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="ReadAsync(Memory{byte}, CancellationToken)"/>, which clamps reads to
+    /// <see cref="Length"/> and returns <c>0</c> at end-of-file, this method enforces exact-length
+    /// semantics: if the stream length is known and the requested range extends beyond it, or if
+    /// the server returns fewer bytes than requested, an <see cref="InvalidDataException"/> is thrown.
+    /// </remarks>
+    internal async ValueTask ReadRangeAsync(long from, Memory<byte> destination, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (from < 0)
+            throw new ArgumentOutOfRangeException(nameof(from));
+
+        if (destination.Length == 0)
+            return;
+
+        var fallbackBuffer = Volatile.Read(ref _fallbackBuffer);
+        long? knownLength = fallbackBuffer is not null
+            ? Volatile.Read(ref _fallbackLength)
+            : _length;
+
+        if (knownLength is { } length && (from > length || destination.Length > length - from))
+        {
+            throw new InvalidDataException("The requested range extends beyond the remote file length.");
+        }
+
+        if (fallbackBuffer is not null)
+        {
+            fallbackBuffer.AsMemory(
+                checked((int)from),
+                destination.Length).CopyTo(destination);
+
+            return;
+        }
+
+        long to;
+
+        try
+        {
+            to = checked(from + destination.Length - 1);
+        }
+        catch (OverflowException exception)
+        {
+            throw new InvalidDataException("The requested HTTP Range end position overflowed.", exception);
+        }
+
+        var result = await ReadRangeWithRetriesAsync(
+            destination,
+            from,
+            to,
+            cancellationToken).ConfigureAwait(false);
+
+        if (result.EndOfFile || result.BytesRead != destination.Length)
+        {
+            throw new InvalidDataException($"The HTTP Range response returned {result.BytesRead} bytes, but {destination.Length} bytes were requested.");
+        }
+    }
+
     /// <summary>Asynchronously releases stream resources.</summary>
     /// <remarks>
     /// This method is not guaranteed to be thread-safe with respect to <see cref="ReadAsync(Memory{byte}, CancellationToken)"/>.
