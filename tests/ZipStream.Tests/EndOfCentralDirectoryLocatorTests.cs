@@ -3,7 +3,7 @@ using ZipStream.Tests.TestInfrastructure;
 
 namespace ZipStream.Tests;
 
-[Trait(TestTraits.Area, TestTraits.EocfLocator)]
+[Trait(TestTraits.Area, TestTraits.EocdLocator)]
 public sealed class EndOfCentralDirectoryLocatorTests
 {
     [Theory(DisplayName = "FindEocdSignature finds EOCD with supported comment lengths")]
@@ -177,6 +177,32 @@ public sealed class EndOfCentralDirectoryLocatorTests
         Assert.Equal(expectedOffsetOfCD, result.OffsetOfCD);
         Assert.Equal(expectedSizeOfCD, result.SizeOfCD);
         Assert.Equal((ushort)commentLength, result.CommentLength);
+    }
+
+    [Fact(DisplayName = "FindEocdSignature returns -1 when buffer is empty")]
+    public void FindEocdSignature_ReturnsMinusOne_WhenBufferIsEmpty()
+    {
+        // Arrange
+        var buffer = Array.Empty<byte>();
+
+        // Act
+        var actualOffset = EndOfCentralDirectoryLocator.FindEocdSignature(buffer);
+
+        // Assert
+        Assert.Equal(-1, actualOffset);
+    }
+
+    [Fact(DisplayName = "Locate throws InvalidDataException when buffer is empty")]
+    public void Locate_ThrowsInvalidDataException_WhenBufferIsEmpty()
+    {
+        // Arrange
+        var buffer = Array.Empty<byte>();
+
+        // Act
+        Action action = () => EndOfCentralDirectoryLocator.Locate(buffer);
+
+        // Assert
+        Assert.Throws<InvalidDataException>(action);
     }
 
     private static byte[] CreateEocdBuffer(int commentLength)

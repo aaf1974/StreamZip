@@ -5,7 +5,7 @@ using ZipStream.Tests.TestInfrastructure;
 namespace ZipStream.Tests.Integration;
 
 [Trait(TestTraits.Category, TestTraits.Integration)]
-[Trait(TestTraits.Area, TestTraits.EocfLocator)]
+[Trait(TestTraits.Area, TestTraits.EocdLocator)]
 public sealed class EndOfCentralDirectoryLocatorKestrelIntegrationTests
 {
     [Theory(DisplayName = "Should locate EOCD and return OffsetOfCD/SizeOfCD")]

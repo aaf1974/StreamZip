@@ -18,5 +18,5 @@ public static class TestTraits
 
     public const string Area = "Area";
 
-    public const string EocfLocator = "EOCFLocator";
+    public const string EocdLocator = "EocdLocator";
 }

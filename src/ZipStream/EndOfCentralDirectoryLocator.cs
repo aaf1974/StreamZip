@@ -15,6 +15,9 @@ internal sealed class EndOfCentralDirectoryLocator
     private const uint EocdSignature = 0x06054B50;
     private const int EocdFixedSize = 22;
     private const int MaxCommentLength = ushort.MaxValue;
+    private const int SizeOfCdOffset = 12;
+    private const int OffsetOfCdOffset = 16;
+    private const int CommentLengthOffset = 20;
 
     /// <summary>
     /// Finds the EOCD signature in the supplied buffer.
@@ -46,31 +49,31 @@ internal sealed class EndOfCentralDirectoryLocator
 
     internal static bool IsValidEocd(ReadOnlySpan<byte> buffer, int eocdOffset)
     {
-        // Условие 2: доступны все 22 байта фиксированной части.
+        // Condition 2: All 22 bytes of the fixed-size EOCD record are available.
         if (eocdOffset < 0 ||
             eocdOffset > buffer.Length - EocdFixedSize)
         {
             return false;
         }
 
-        // Условие 1: присутствует сигнатура EOCD.
+        // Condition 1: The EOCD signature is present.
         var signature = BinaryPrimitives.ReadUInt32LittleEndian(
             buffer.Slice(eocdOffset, sizeof(uint)));
 
         if (signature != EocdSignature)
             return false;
 
-        // Условие 3: CommentLength не выходит за границы буфера.
+        // Condition 3: CommentLength does not exceed the buffer bounds.
         var commentLength = BinaryPrimitives.ReadUInt16LittleEndian(
-            buffer.Slice(eocdOffset + 20, sizeof(ushort)));
+            buffer.Slice(eocdOffset + CommentLengthOffset, sizeof(ushort)));
 
         var eocdEnd = eocdOffset + EocdFixedSize + commentLength;
 
         if (eocdEnd > buffer.Length)
             return false;
 
-        // Условие 4: EOCD вместе с комментарием заканчивается
-        // последним байтом буфера.
+        // Condition 4: The EOCD record, including its comment, ends at the
+        // very last byte of the buffer.
         return eocdEnd == buffer.Length;
     }
 
@@ -82,13 +85,13 @@ internal sealed class EndOfCentralDirectoryLocator
             return false;
 
         var sizeOfCD = BinaryPrimitives.ReadUInt32LittleEndian(
-            buffer.Slice(eocdOffset + 12, sizeof(uint)));
+            buffer.Slice(eocdOffset + SizeOfCdOffset, sizeof(uint)));
 
         var offsetOfCD = BinaryPrimitives.ReadUInt32LittleEndian(
-            buffer.Slice(eocdOffset + 16, sizeof(uint)));
+            buffer.Slice(eocdOffset + OffsetOfCdOffset, sizeof(uint)));
 
         var commentLength = BinaryPrimitives.ReadUInt16LittleEndian(
-            buffer.Slice(eocdOffset + 20, sizeof(ushort)));
+            buffer.Slice(eocdOffset + CommentLengthOffset, sizeof(ushort)));
 
         result = new EocdResult(
             offsetOfCD,
@@ -117,10 +120,7 @@ internal sealed class EndOfCentralDirectoryLocator
         Uri uri,
         CancellationToken cancellationToken = default)
     {
-        var options = new RemoteZipOptions
-        {
-            TailSize = 128 * 1024
-        };
+        var options = new RemoteZipOptions();
 
         var (stream, file) = await HttpRangeStream.CreateAsync(
             client,

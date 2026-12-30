@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Xunit.Abstractions;
 using ZipStream.Testing;
 using ZipStream.Tests.TestData;
@@ -6,8 +5,7 @@ using ZipStream.Tests.TestInfrastructure;
 
 namespace ZipStream.Tests.Integration;
 
-[Trait(TestTraits.Category, TestTraits.Integration)]
-[Trait(TestTraits.Area, TestTraits.EocfLocator)]
+[Trait(TestTraits.Area, TestTraits.EocdLocator)]
 public sealed class EndOfCentralDirectoryLocatorIntegrationTests(ITestOutputHelper output)
 {
     [Theory(DisplayName = "LocateAsync extracts EOCD values from MVP ZIP fixtures")]
@@ -17,32 +15,7 @@ public sealed class EndOfCentralDirectoryLocatorIntegrationTests(ITestOutputHelp
     public async Task LocateAsync_ReturnsEocdValuesFromFixture(string fixtureName)
     {
         // Arrange
-        var fixturesDirectory = Path.Combine(AppContext.BaseDirectory, "Fixtures");
-
-        var manifestPath = Path.Combine(fixturesDirectory, "manifest.json");
-
-        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath));
-
-        var archiveManifest = manifest.RootElement
-            .GetProperty("archives")
-            .EnumerateArray()
-            .Single(archive =>
-                archive.GetProperty("file").GetString() == fixtureName);
-
-        var expectedOffsetOfCD = archiveManifest
-            .GetProperty("OffsetOfCD")
-            .GetUInt32();
-
-        var expectedSizeOfCD = archiveManifest
-            .GetProperty("SizeOfCD")
-            .GetUInt32();
-
-        var expectedCommentLength = archiveManifest
-            .GetProperty("comment_length")
-            .GetUInt16();
-
-        var fixturePath = Path.Combine(fixturesDirectory, fixtureName);
-
+        var (expectedOffsetOfCD, expectedSizeOfCD, expectedCommentLength, fixturePath) = await ManifestReader.ReadManifestEntry(fixtureName);
         var archiveBytes = await File.ReadAllBytesAsync(fixturePath);
 
         using var server = new StubZipServer(archiveBytes);
@@ -64,34 +37,7 @@ public sealed class EndOfCentralDirectoryLocatorIntegrationTests(ITestOutputHelp
     public async Task LocateAsync_ReturnsEocdValues_WhenServerDoesNotSupportRanges()
     {
         // Arrange
-        var fixturesDirectory = Path.Combine(AppContext.BaseDirectory, "Fixtures");
-
-        var manifestPath = Path.Combine(fixturesDirectory, "manifest.json");
-
-        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath));
-
-        var archiveManifest = manifest.RootElement
-            .GetProperty("archives")
-            .EnumerateArray()
-            .Single(archive =>
-                archive.GetProperty("file").GetString() == "ordinary-stored.zip");
-
-        var expectedOffsetOfCD = archiveManifest
-            .GetProperty("OffsetOfCD")
-            .GetUInt32();
-
-        var expectedSizeOfCD = archiveManifest
-            .GetProperty("SizeOfCD")
-            .GetUInt32();
-
-        var expectedCommentLength = archiveManifest
-            .GetProperty("comment_length")
-            .GetUInt16();
-
-        var fixturePath = Path.Combine(
-            fixturesDirectory,
-            "ordinary-stored.zip");
-
+        var (expectedOffsetOfCD, expectedSizeOfCD, expectedCommentLength, fixturePath) = await ManifestReader.ReadManifestEntry("ordinary-stored.zip");
         var archiveBytes = await File.ReadAllBytesAsync(fixturePath);
 
         using var server = new StubZipServer(archiveBytes)
@@ -129,30 +75,7 @@ public sealed class EndOfCentralDirectoryLocatorIntegrationTests(ITestOutputHelp
     public async Task LocateAsync_ReturnsEocdValues_WhenContentRangeIsHidden()
     {
         // Arrange
-        var fixturesDirectory = Path.Combine(AppContext.BaseDirectory, "Fixtures");
-
-        var manifestPath = Path.Combine(fixturesDirectory, "manifest.json");
-
-        using var manifest = JsonDocument.Parse(await File.ReadAllTextAsync(manifestPath));
-
-        var archiveManifest = manifest.RootElement
-            .GetProperty("archives")
-            .EnumerateArray()
-            .Single(archive =>
-                archive.GetProperty("file").GetString() == "ordinary-stored.zip");
-
-        var expectedOffsetOfCD = archiveManifest
-            .GetProperty("OffsetOfCD")
-            .GetUInt32();
-
-        var expectedSizeOfCD = archiveManifest
-            .GetProperty("SizeOfCD")
-            .GetUInt32();
-
-        var fixturePath = Path.Combine(
-            fixturesDirectory,
-            "ordinary-stored.zip");
-
+        var (expectedOffsetOfCD, expectedSizeOfCD, _, fixturePath) = await ManifestReader.ReadManifestEntry("ordinary-stored.zip");
         var archiveBytes = await File.ReadAllBytesAsync(fixturePath);
 
         using var server = new StubZipServer(archiveBytes)
@@ -188,4 +111,5 @@ public sealed class EndOfCentralDirectoryLocatorIntegrationTests(ITestOutputHelp
             output.WriteLine($"CommentLength: {result.CommentLength}");
         }
     }
+
 }
