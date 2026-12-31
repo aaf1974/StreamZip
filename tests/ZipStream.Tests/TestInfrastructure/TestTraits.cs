@@ -20,6 +20,8 @@ public static class TestTraits
 
     public const string EocdLocator = "EocdLocator";
 
+    public const string Parsing = "Parsing";
+
     public const string EocdParser = "EocdParser";
 
     public const string Zip64EocdParser = "Zip64EocdParser";

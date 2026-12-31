@@ -1,0 +1,243 @@
+using System.Buffers.Binary;
+using ZipStream.Testing;
+using ZipStream.Tests.TestInfrastructure;
+
+namespace ZipStream.Tests;
+
+[Trait(TestTraits.Area, TestTraits.Parsing)]
+public sealed class ParserFuzzTests
+{
+    private const int Seed = 0x5EED123;
+    private const int Iterations = 1_000;
+    private const int MaximumBufferSize = 1024 * 1024;
+
+    private static readonly Uri ArchiveUri =
+        new("https://example.test/fuzz.zip");
+
+    public static IEnumerable<object[]> FuzzSeeds()
+    {
+        yield return new object[] { Seed };
+    }
+
+    [Theory(DisplayName = "All ZIP parsers handle deterministic fuzz input without unhandled exceptions")]
+    [MemberData(nameof(FuzzSeeds))]
+    public async Task Parsers_DoNotThrowUnhandledExceptions_WhenProcessingFuzzInput(
+        int seed)
+    {
+        // Arrange
+        var random = new Random(seed);
+
+        for (var iteration = 0; iteration < Iterations; iteration++)
+        {
+            var buffer = CreateFuzzBuffer(random);
+
+            // Act / Assert
+            AssertParsersHandleBuffer(buffer);
+
+            await AssertRemoteParsersHandleBufferAsync(buffer);
+        }
+    }
+
+    private static byte[] CreateFuzzBuffer(Random random)
+    {
+        var length = random.Next(1, MaximumBufferSize + 1);
+        var buffer = new byte[length];
+
+        random.NextBytes(buffer);
+
+        // Randomly inject known ZIP signatures to exercise deeper parsing paths.
+        if (buffer.Length >= 4 && random.Next(2) == 0)
+        {
+            var offset = random.Next(buffer.Length - 3);
+
+            var signatures = new uint[]
+            {
+                0x06054B50, // EOCD
+                0x07064B50, // ZIP64 EOCD Locator
+                0x06064B50, // ZIP64 EOCD
+                0x02014B50, // Central Directory
+                0x04034B50  // Local File Header
+            };
+
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                buffer.AsSpan(offset, 4),
+                signatures[random.Next(signatures.Length)]);
+        }
+
+        return buffer;
+    }
+
+    private static void AssertParsersHandleBuffer(byte[] buffer)
+    {
+        // EOCD
+        try
+        {
+            _ = ZipEndOfCentralDirectory.Parse(buffer);
+        }
+        catch (InvalidDataException)
+        {
+            // Expected for malformed input.
+        }
+
+        // ZIP64 EOCD Locator
+        try
+        {
+            _ = Zip64EndOfCentralDirectoryLocator.Parse(buffer);
+        }
+        catch (InvalidDataException)
+        {
+            // Expected for malformed input.
+        }
+
+        // ZIP64 EOCD
+        try
+        {
+            _ = Zip64EndOfCentralDirectory.Parse(buffer);
+        }
+        catch (InvalidDataException)
+        {
+            // Expected for malformed input.
+        }
+
+        // EOCD locator
+        try
+        {
+            _ = EndOfCentralDirectoryLocator.Locate(buffer);
+        }
+        catch (InvalidDataException)
+        {
+            // Expected when no valid EOCD is found.
+        }
+
+        // Central Directory buffer parser
+        try
+        {
+            _ = CentralDirectoryReader.ParseBufferForTests(buffer);
+        }
+        catch (InvalidDataException)
+        {
+            // Expected for malformed records.
+        }
+
+        // ZIP64 Extra Field
+        var extraFieldLength = Math.Min(
+            buffer.Length,
+            ushort.MaxValue);
+
+        var entry = CreateEntry(
+            buffer.AsSpan(0, extraFieldLength).ToArray(),
+            randomizeOverflowMarkers: true);
+
+        try
+        {
+            _ = Zip64ExtraField.Parse(entry);
+        }
+        catch (InvalidDataException)
+        {
+            // Expected for malformed ZIP64 extra fields.
+        }
+    }
+
+    private static async Task AssertRemoteParsersHandleBufferAsync(
+        byte[] buffer)
+    {
+        using var server = new StubZipServer(buffer);
+        using var client = new HttpClient(server);
+
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client,
+            ArchiveUri,
+            new RemoteZipOptions
+            {
+                TailSize = 128 * 1024
+            });
+
+        await using (stream)
+        {
+            // Central Directory reader.
+            var offset = (ulong)(buffer.Length / 2);
+            var size = (ulong)(buffer.Length - (int)offset);
+
+            try
+            {
+                _ = await CentralDirectoryReader.ReadAsync(
+                    stream,
+                    offset,
+                    size,
+                    diskNumber: 0,
+                    entriesOnDisk: size == 0 ? 0UL : 1UL,
+                    entriesTotal: size == 0 ? 0UL : 1UL);
+            }
+            catch (InvalidDataException)
+            {
+                // Expected for malformed input.
+            }
+
+            // Explicitly exercise offset arithmetic overflow validation.
+            try
+            {
+                _ = await CentralDirectoryReader.ReadAsync(
+                    stream,
+                    ulong.MaxValue,
+                    ulong.MaxValue,
+                    diskNumber: 0,
+                    entriesOnDisk: 0,
+                    entriesTotal: 0);
+            }
+            catch (InvalidDataException)
+            {
+                // Expected for unsupported offsets.
+            }
+
+            // Local File Header reader.
+            var entry = CreateEntry(
+                Array.Empty<byte>(),
+                randomizeOverflowMarkers: false);
+
+            try
+            {
+                _ = await LocalFileHeaderReader.ReadAsync(
+                    stream,
+                    entry);
+            }
+            catch (InvalidDataException)
+            {
+                // Expected for truncated or invalid LFH.
+            }
+        }
+    }
+
+    private static CentralDirectoryEntry CreateEntry(
+        byte[] extraField,
+        bool randomizeOverflowMarkers)
+    {
+        return new CentralDirectoryEntry(
+            versionMadeBy: 45,
+            versionNeeded: 45,
+            flags: 0,
+            method: 0,
+            modTime: 0,
+            modDate: 0,
+            crc32: 0,
+            compressedSize: randomizeOverflowMarkers
+                ? uint.MaxValue
+                : 0,
+            uncompressedSize: randomizeOverflowMarkers
+                ? uint.MaxValue
+                : 0,
+            fileNameLength: 0,
+            extraFieldLength: checked((ushort)extraField.Length),
+            commentLength: 0,
+            diskStart: randomizeOverflowMarkers
+                ? ushort.MaxValue
+                : (ushort)0,
+            internalAttrs: 0,
+            externalAttrs: 0,
+            localHeaderOffset: randomizeOverflowMarkers
+                ? uint.MaxValue
+                : 0,
+            fileNameBytes: Array.Empty<byte>(),
+            extraField: extraField,
+            comment: Array.Empty<byte>());
+    }
+}

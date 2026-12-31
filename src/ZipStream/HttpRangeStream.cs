@@ -607,11 +607,19 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 break;
 
             var requestedTo = checked(_position + requestedCount - 1);
-            var result = await ReadRangeWithRetriesAsync(
-                buffer.Slice(totalRead, requestedCount),
-                _position,
-                requestedTo,
-                cancellationToken).ConfigureAwait(false);
+            RangeReadResult result;
+            try
+            {
+                result = await ReadRangeWithRetriesAsync(
+                    buffer.Slice(totalRead, requestedCount),
+                    _position,
+                    requestedTo,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (TruncatedRangeResponseException exception)
+            {
+                throw new IOException(exception.Message, exception);
+            }
 
             _position += result.BytesRead;
             totalRead += result.BytesRead;
@@ -744,7 +752,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
                     if (read == 0)
                     {
-                        throw new IOException(
+                        throw new TruncatedRangeResponseException(
                             "The Range response body ended before the requested number of bytes was read.");
                     }
 
@@ -936,15 +944,24 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             throw new InvalidDataException("The requested HTTP Range end position overflowed.", exception);
         }
 
-        var result = await ReadRangeWithRetriesAsync(
-            destination,
-            from,
-            to,
-            cancellationToken).ConfigureAwait(false);
+        RangeReadResult result;
+
+        try
+        {
+            result = await ReadRangeWithRetriesAsync(
+                destination, from, to, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TruncatedRangeResponseException exception)
+        {
+            throw new InvalidDataException(
+                $"The HTTP Range response body for bytes {from}-{to} ({destination.Length} bytes) ended before the requested number of bytes was read.",
+                exception);
+        }
 
         if (result.EndOfFile || result.BytesRead != destination.Length)
         {
-            throw new InvalidDataException($"The HTTP Range response returned {result.BytesRead} bytes, but {destination.Length} bytes were requested.");
+            throw new InvalidDataException(
+                $"The HTTP Range response for bytes {from}-{to} returned {result.BytesRead} bytes, but {destination.Length} bytes were requested.");
         }
     }
 
@@ -1003,4 +1020,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             }
         }
     }
+
+    private sealed class TruncatedRangeResponseException(string message)
+        : IOException(message);
 }

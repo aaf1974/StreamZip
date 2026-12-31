@@ -207,6 +207,30 @@ public sealed class CentralDirectoryReaderTests
         Assert.Contains("truncated", exception.Message);
     }
 
+    [Fact(DisplayName = "ReadAsync rejects an archive with 100 bytes of prepended data")]
+    public async Task ReadAsync_ThrowsInvalidDataException_WhenArchiveHasPrependedData()
+    {
+        // Arrange
+        var originalArchive = await ReadFixtureAsync("ordinary-stored.zip");
+        var eocd = ReadEocd(originalArchive);
+
+        const int prependedDataLength = 100;
+
+        var archive = new byte[prependedDataLength + originalArchive.Length];
+
+        archive.AsSpan(0, prependedDataLength).Fill(0xA5);
+        originalArchive.CopyTo(archive, prependedDataLength);
+
+        // Act
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() => ReadEntriesAsync(archive, eocd));
+
+        // Assert
+        Assert.Contains(
+            "prepended data is not supported",
+            exception.Message,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     private static async Task<IReadOnlyList<CentralDirectoryEntry>> ReadEntriesAsync(
         byte[] archive,
         ZipEndOfCentralDirectory eocd,

@@ -129,7 +129,7 @@ public sealed class LocalFileHeaderReaderTests
             () => ReadEntryAndHeaderAsync(archive));
 
         // Assert
-        Assert.Contains("HTTP Range response returned", exception.Message);
+        Assert.Contains("The HTTP Range response for bytes", exception.Message);
     }
 
     private static async Task<(CentralDirectoryEntry Entry, LocalFileHeader Header)> ReadEntryAndHeaderAsync(

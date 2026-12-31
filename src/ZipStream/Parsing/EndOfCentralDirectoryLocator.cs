@@ -7,8 +7,8 @@ namespace ZipStream;
 /// record in a ZIP archive tail buffer.
 /// </summary>
 /// <remarks>
-/// This internal component does not perform HTTP requests or full ZIP parsing.
-/// ZIP64 EOCD and ZIP64 Locator parsing are outside the scope of iteration 3.
+/// The synchronous locator performs in-memory EOCD parsing. The asynchronous entry point
+/// delegates transport-tail expansion to <see cref="AdaptiveTailReader"/>.
 /// </remarks>
 internal sealed class EndOfCentralDirectoryLocator
 {
@@ -120,22 +120,13 @@ internal sealed class EndOfCentralDirectoryLocator
         Uri uri,
         CancellationToken cancellationToken = default)
     {
-        var options = new RemoteZipOptions();
-
-        var (stream, file) = await HttpRangeStream.CreateAsync(
+        var buffer = await AdaptiveTailReader.ReadAsync(
             client,
             uri,
-            options,
+            null,
             cancellationToken).ConfigureAwait(false);
 
-        await using (stream)
-        {
-            var buffer = file.DownloadedWholeFile
-                ? stream.FallbackCache
-                : stream.InitialRangeCache;
-
-            return Locate(buffer.Span);
-        }
+        return Locate(buffer);
     }
 }
 
