@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 
 namespace ZipStream;
@@ -20,6 +21,9 @@ internal static class CentralDirectoryReader
     /// larger than <see cref="SingleRangeThreshold"/>.
     /// </summary>
     private const int ChunkSize = 64 * 1024;
+
+    private const int MaximumPendingSize = ChunkSize + MaximumRecordSize;
+
 
     // Central Directory File Header field offsets (PKWARE APPNOTE.TXT 4.3.12)
     private const int SignatureOffset = 0;
@@ -78,7 +82,10 @@ internal static class CentralDirectoryReader
         }
 
         if (entriesTotal > int.MaxValue)
-            throw new InvalidDataException();
+        {
+            throw new InvalidDataException(
+                $"The Central Directory declares {entriesTotal} entries, which exceeds the supported limit of {int.MaxValue}.");
+        }
 
         var entries = new List<CentralDirectoryEntry>();
 
@@ -119,48 +126,66 @@ internal static class CentralDirectoryReader
         List<CentralDirectoryEntry> entries,
         CancellationToken cancellationToken)
     {
-        var chunk = new byte[ChunkSize];
-        var pending = new byte[ChunkSize + MaximumRecordSize];
-        var pendingCount = 0;
-        long consumed = 0;
-
-        while (consumed < size)
+        var chunk = ArrayPool<byte>.Shared.Rent(ChunkSize);
+        var pending = ArrayPool<byte>.Shared.Rent(MaximumPendingSize);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            var pendingCount = 0;
+            long consumed = 0;
 
-            var chunkLength = (int)Math.Min(ChunkSize, size - consumed);
-
-            await stream.ReadRangeAsync(
-                checked(offset + consumed),
-                chunk.AsMemory(0, chunkLength),
-                cancellationToken).ConfigureAwait(false);
-
-            if (pendingCount + chunkLength > pending.Length)
-                throw new InvalidDataException("The Central Directory record exceeds the maximum supported record size.");
-
-            chunk.AsSpan(0, chunkLength)
-                .CopyTo(pending.AsSpan(pendingCount));
-
-            pendingCount += chunkLength;
-            consumed += chunkLength;
-
-            var parsedLength = ParseAvailableRecords(
-                pending.AsSpan(0, pendingCount),
-                entries,
-                allowIncomplete: true);
-
-            if (parsedLength > 0)
+            while (consumed < size)
             {
-                pending.AsSpan(parsedLength, pendingCount - parsedLength)
-                    .CopyTo(pending);
+                cancellationToken.ThrowIfCancellationRequested();
 
-                pendingCount -= parsedLength;
+                var chunkLength = (int)Math.Min(ChunkSize, size - consumed);
+
+                await stream.ReadRangeAsync(
+                    checked(offset + consumed),
+                    chunk.AsMemory(0, chunkLength),
+                    cancellationToken).ConfigureAwait(false);
+
+                if (pendingCount + chunkLength > MaximumPendingSize)
+                    throw new InvalidDataException("The Central Directory record exceeds the maximum supported record size.");
+
+                chunk.AsSpan(0, chunkLength)
+                    .CopyTo(pending.AsSpan(pendingCount));
+
+                pendingCount += chunkLength;
+                consumed += chunkLength;
+
+                var parsedLength = ParseAvailableRecords(
+                    pending.AsSpan(0, pendingCount),
+                    entries,
+                    allowIncomplete: true);
+
+                if (parsedLength > 0)
+                {
+                    pending.AsSpan(parsedLength, pendingCount - parsedLength)
+                        .CopyTo(pending);
+
+                    pendingCount -= parsedLength;
+                }
             }
-        }
 
-        if (pendingCount != 0)
-            throw new InvalidDataException(
-                "The Central Directory ends with a truncated record.");
+            if (pendingCount != 0)
+                throw new InvalidDataException(
+                    "The Central Directory ends with a truncated record.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(pending);
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
+    }
+
+    internal static IReadOnlyList<CentralDirectoryEntry> ParseBuffer(ReadOnlySpan<byte> buffer)
+    {
+        if (buffer.Length == 0)
+            return Array.Empty<CentralDirectoryEntry>();
+
+        var entries = new List<CentralDirectoryEntry>();
+        ParseBuffer(buffer, entries);
+        return entries;
     }
 
     private static void ParseBuffer(
@@ -176,10 +201,7 @@ internal static class CentralDirectoryReader
             throw new InvalidDataException("The Central Directory contains trailing or truncated data.");
     }
 
-    private static int ParseAvailableRecords(
-        ReadOnlySpan<byte> buffer,
-        List<CentralDirectoryEntry> entries,
-        bool allowIncomplete)
+    private static int ParseAvailableRecords(ReadOnlySpan<byte> buffer, List<CentralDirectoryEntry> entries, bool allowIncomplete)
     {
         var offset = 0;
 
@@ -207,20 +229,15 @@ internal static class CentralDirectoryReader
                 throw new InvalidDataException("The Central Directory File Header signature is invalid.");
             }
 
-            var fileNameLength =
-                BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(FileNameLengthOffset));
+            var fileNameLength = BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(FileNameLengthOffset));
+            var extraFieldLength = BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(ExtraFieldLengthOffset));
+            var commentLength = BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(CommentLengthOffset));
 
-            var extraFieldLength =
-                BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(ExtraFieldLengthOffset));
-
-            var commentLength =
-                BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(CommentLengthOffset));
-
-            var recordLength = checked(
+            var recordLength = 
                 FixedRecordSize +
                 fileNameLength +
                 extraFieldLength +
-                commentLength);
+                commentLength;
 
             if (record.Length < recordLength)
             {
@@ -233,14 +250,15 @@ internal static class CentralDirectoryReader
             var diskStart =
                 BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(DiskStartOffset));
 
-            if (diskStart != 0)
+            if (diskStart != 0 && diskStart != ushort.MaxValue)
             {
-                throw new InvalidDataException("Multi-disk ZIP archives are not supported: diskStart must be 0.");
+                throw new InvalidDataException(
+                    "Multi-disk ZIP archives are not supported: diskStart must be 0 or 0xFFFF.");
             }
 
             var fileNameOffset = FixedRecordSize;
-            var extraFieldOffset = checked(fileNameOffset + fileNameLength);
-            var commentOffset = checked(extraFieldOffset + extraFieldLength);
+            var extraFieldOffset = fileNameOffset + fileNameLength;
+            var commentOffset = extraFieldOffset + extraFieldLength;
 
             entries.Add(new CentralDirectoryEntry(
                 versionMadeBy: BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(VersionMadeByOffset)),
@@ -267,12 +285,5 @@ internal static class CentralDirectoryReader
         }
 
         return offset;
-    }
-
-    internal static IReadOnlyList<CentralDirectoryEntry> ParseBufferForTests(ReadOnlySpan<byte> buffer)
-    {
-        var entries = new List<CentralDirectoryEntry>();
-        ParseBuffer(buffer, entries);
-        return entries;
     }
 }

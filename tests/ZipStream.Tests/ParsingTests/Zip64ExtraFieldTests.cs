@@ -28,7 +28,7 @@ public sealed class Zip64ExtraFieldTests
         const ulong expectedUncompressedSize = 0x100000001;
         const ulong expectedCompressedSize = 0x200000002;
         const ulong expectedLocalHeaderOffset = 0x300000003;
-        const uint expectedDiskStart = 4;
+        const uint expectedDiskStart = 0;
 
         var extraField = CreateZip64ExtraField(
             expectedUncompressedSize,
@@ -71,12 +71,12 @@ public sealed class Zip64ExtraFieldTests
         const ulong expectedUncompressedSize = 0x100000001;
         const ulong expectedCompressedSize = 0x200000002;
         const ulong expectedLocalHeaderOffset = 0x300000003;
-        const uint expectedDiskStart = 4;
+        const uint expectedDiskStart = 0;
 
         const uint originalUncompressedSize = 100;
         const uint originalCompressedSize = 200;
         const uint originalLocalHeaderOffset = 300;
-        const ushort originalDiskStart = 1;
+        const ushort originalDiskStart = 0;
 
         var zip64Values = new List<byte>();
 
@@ -142,6 +142,30 @@ public sealed class Zip64ExtraFieldTests
 
         // Assert
         Assert.Throws<InvalidDataException>(action);
+    }
+
+    [Theory(DisplayName = "Parse throws InvalidDataException when resolved diskStart is non-zero")]
+    [InlineData((ushort)1, 0u)]
+    [InlineData(ushort.MaxValue, 4u)]
+    public void Parse_ThrowsInvalidDataException_WhenDiskStartIsNonZero(ushort entryDiskStart, uint zip64DiskStart)
+    {
+        // Arrange
+        var zip64Values = new List<byte>();
+        if (entryDiskStart == ushort.MaxValue)
+            WriteUInt32(zip64Values, zip64DiskStart);
+
+        var extraField = CreateZip64ExtraField(zip64Values.ToArray());
+
+        var entry = CreateEntry(
+            uncompressedSize: 100,
+            compressedSize: 200,
+            localHeaderOffset: 300,
+            diskStart: entryDiskStart,
+            extraField);
+
+        // Act / Assert
+        var exception = Assert.Throws<InvalidDataException>(() => Zip64ExtraField.Parse(entry));
+        Assert.Contains("Multi-disk", exception.Message);
     }
 
     private static CentralDirectoryEntry CreateEntry(
@@ -271,7 +295,7 @@ public sealed class Zip64ExtraFieldTests
         if (offset < 0 || size < 0 || offset > archive.Length - size)
             throw new InvalidDataException("Central Directory is outside the fixture.");
 
-        var entries = CentralDirectoryReader.ParseBufferForTests(archive.AsSpan(offset, size));
+        var entries = CentralDirectoryReader.ParseBuffer(archive.AsSpan(offset, size));
 
         // Assert
         return Assert.Single(entries);

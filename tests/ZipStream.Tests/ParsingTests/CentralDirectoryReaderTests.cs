@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net.Http.Headers;
 using ZipStream.Testing;
+using ZipStream.Tests.TestData;
 using ZipStream.Tests.TestInfrastructure;
 
 namespace ZipStream.Tests;
@@ -34,7 +35,7 @@ public sealed class CentralDirectoryReaderTests
         var actualDataOffset = CalculateDataOffset(archive, actual.LocalHeaderOffset);
 
         // Assert
-        Assert.Equal(expectedName, actual.FileName);
+        Assert.Equal(expectedName, actual.DecodeFileName());
         Assert.Equal(ZipVersion20, actual.VersionMadeBy);
         Assert.Equal(ZipVersion20, actual.VersionNeeded);
         Assert.Equal((ushort)0, actual.Flags);
@@ -116,6 +117,14 @@ public sealed class CentralDirectoryReaderTests
                 return (From: rangeItem.From!.Value, To: rangeItem.To!.Value);
             })
             .ToArray();
+
+        Assert.Equal(0L, parsedRanges[0].From);
+        Assert.Equal(centralDirectorySize - 1L, parsedRanges[^1].To);
+
+        for (var i = 1; i < parsedRanges.Length; i++)
+        {
+            Assert.Equal(parsedRanges[i - 1].To + 1, parsedRanges[i].From);
+        }
 
         Assert.All(parsedRanges.SkipLast(1), range =>
             Assert.Equal(expectedChunkSize, range.To - range.From + 1));
@@ -231,6 +240,35 @@ public sealed class CentralDirectoryReaderTests
             StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact(DisplayName = "ReadAsync throws InvalidDataException when entriesTotal exceeds int.MaxValue")]
+    public async Task ReadAsync_ThrowsInvalidDataException_WhenEntriesTotalExceedsIntMaxValue()
+    {
+        // Arrange
+        const ulong unsupportedEntriesTotal = (ulong)int.MaxValue + 1;
+        var handler = new StubZipServer(new byte[128]);
+        using var client = new HttpClient(handler);
+
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client,
+            TestFiles.FileUri,
+            new RemoteZipOptions());
+
+        // Act / Assert
+        await using (stream)
+        {
+            var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                CentralDirectoryReader.ReadAsync(
+                    stream,
+                    offsetOfCD: 0,
+                    sizeOfCD: 46,
+                    diskNumber: 0,
+                    entriesOnDisk: unsupportedEntriesTotal,
+                    entriesTotal: unsupportedEntriesTotal));
+
+            Assert.Contains(unsupportedEntriesTotal.ToString(), exception.Message);
+            Assert.Contains(int.MaxValue.ToString(), exception.Message);
+        }
+    }
     private static async Task<IReadOnlyList<CentralDirectoryEntry>> ReadEntriesAsync(
         byte[] archive,
         ZipEndOfCentralDirectory eocd,

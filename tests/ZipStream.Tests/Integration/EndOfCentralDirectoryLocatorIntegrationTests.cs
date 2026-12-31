@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Xunit.Abstractions;
 using ZipStream.Testing;
 using ZipStream.Tests.TestData;

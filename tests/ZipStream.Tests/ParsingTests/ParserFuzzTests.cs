@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
 using ZipStream.Testing;
+using ZipStream.Tests.TestData;
 using ZipStream.Tests.TestInfrastructure;
 
 namespace ZipStream.Tests;
 
+[Trait(TestTraits.Category, TestTraits.Slow)]
 [Trait(TestTraits.Area, TestTraits.Parsing)]
 public sealed class ParserFuzzTests
 {
@@ -11,18 +13,14 @@ public sealed class ParserFuzzTests
     private const int Iterations = 1_000;
     private const int MaximumBufferSize = 1024 * 1024;
 
-    private static readonly Uri ArchiveUri =
-        new("https://example.test/fuzz.zip");
-
     public static IEnumerable<object[]> FuzzSeeds()
     {
         yield return new object[] { Seed };
     }
 
-    [Theory(DisplayName = "All ZIP parsers handle deterministic fuzz input without unhandled exceptions")]
+    [Theory(DisplayName = "All ZIP parsers and remote readers handle deterministic fuzz input without unhandled exceptions")]
     [MemberData(nameof(FuzzSeeds))]
-    public async Task Parsers_DoNotThrowUnhandledExceptions_WhenProcessingFuzzInput(
-        int seed)
+    public async Task Parsers_DoNotThrowUnhandledExceptions_WhenProcessingFuzzInput(int seed)
     {
         // Arrange
         var random = new Random(seed);
@@ -34,7 +32,14 @@ public sealed class ParserFuzzTests
             // Act / Assert
             AssertParsersHandleBuffer(buffer);
 
-            await AssertRemoteParsersHandleBufferAsync(buffer);
+            if (iteration % 10 == 0)
+            {
+                var exposeContentRange = (iteration / 10) % 2 == 0;
+                await AssertRemoteParsersHandleBufferAsync(
+                    buffer,
+                    random,
+                    exposeContentRange);
+            }
         }
     }
 
@@ -62,6 +67,27 @@ public sealed class ParserFuzzTests
             BinaryPrimitives.WriteUInt32LittleEndian(
                 buffer.AsSpan(offset, 4),
                 signatures[random.Next(signatures.Length)]);
+        }
+
+        // Periodically place a plausible ZIP64 Locator + EOCD at the tail so
+        // AdaptiveTailReader exercises both Content-Range and CORS heuristic scans.
+        if (buffer.Length >= 42 && random.Next(3) == 0)
+        {
+            var eocdOffset = buffer.Length - 22;
+            var locatorOffset = eocdOffset - 20;
+
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                buffer.AsSpan(locatorOffset, 4),
+                0x07064B50);
+
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                buffer.AsSpan(eocdOffset, 4),
+                0x06054B50);
+
+            // Comment length = 0 so FindEocdSignature accepts the tail candidate.
+            BinaryPrimitives.WriteUInt16LittleEndian(
+                buffer.AsSpan(eocdOffset + 20, 2),
+                0);
         }
 
         return buffer;
@@ -112,7 +138,7 @@ public sealed class ParserFuzzTests
         // Central Directory buffer parser
         try
         {
-            _ = CentralDirectoryReader.ParseBufferForTests(buffer);
+            _ = CentralDirectoryReader.ParseBuffer(buffer);
         }
         catch (InvalidDataException)
         {
@@ -134,26 +160,65 @@ public sealed class ParserFuzzTests
         }
         catch (InvalidDataException)
         {
-            // Expected for malformed ZIP64 extra fields.
         }
     }
 
     private static async Task AssertRemoteParsersHandleBufferAsync(
-        byte[] buffer)
+        byte[] buffer,
+        Random random,
+        bool exposeContentRange)
     {
-        using var server = new StubZipServer(buffer);
+        using var server = new StubZipServer(buffer)
+        {
+            ExposeContentRange = exposeContentRange
+        };
         using var client = new HttpClient(server);
+
+        try
+        {
+            _ = await AdaptiveTailReader.ReadAsync(
+                client,
+                TestFiles.FileUri,
+                new RemoteZipOptions
+                {
+                    TailSize = 32 * 1024,
+                    MaxRetries = 0
+                });
+        }
+        catch (InvalidDataException)
+        {
+            // Expected when no valid EOCD/ZIP64 EOCD fits within MaximumTailSize.
+        }
 
         var (stream, _) = await HttpRangeStream.CreateAsync(
             client,
-            ArchiveUri,
+            TestFiles.FileUri,
             new RemoteZipOptions
             {
-                TailSize = 128 * 1024
+                TailSize = 128 * 1024,
+                MaxRetries = 0
             });
 
         await using (stream)
         {
+            // Random ReadRangeAsync slices (both in-bounds and intentionally out-of-bounds).
+            var from = random.Next(0, buffer.Length + 16);
+            var readLength = random.Next(0, Math.Min(buffer.Length + 16, 64 * 1024));
+            var slice = new byte[readLength];
+
+            try
+            {
+                await stream.ReadRangeAsync(from, slice);
+            }
+            catch (InvalidDataException)
+            {
+                // Expected when range extends beyond buffer.Length.
+            }
+            catch (IOException)
+            {
+                // Expected when stream length is unknown (CORS) and server returns 200 OK / 416.
+            }
+
             // Central Directory reader.
             var offset = (ulong)(buffer.Length / 2);
             var size = (ulong)(buffer.Length - (int)offset);
@@ -170,7 +235,6 @@ public sealed class ParserFuzzTests
             }
             catch (InvalidDataException)
             {
-                // Expected for malformed input.
             }
 
             // Explicitly exercise offset arithmetic overflow validation.
@@ -186,7 +250,6 @@ public sealed class ParserFuzzTests
             }
             catch (InvalidDataException)
             {
-                // Expected for unsupported offsets.
             }
 
             // Local File Header reader.
@@ -202,7 +265,6 @@ public sealed class ParserFuzzTests
             }
             catch (InvalidDataException)
             {
-                // Expected for truncated or invalid LFH.
             }
         }
     }

@@ -38,12 +38,20 @@ internal static class AdaptiveTailReader
     /// (<c>bytes=-nextTailSize</c>) that re-fetches the tail.
     /// </remarks>
     internal static async Task<byte[]> ReadAsync(
-    HttpClient client,
-    Uri uri,
-    RemoteZipOptions? options = null,
-    CancellationToken cancellationToken = default)
+        HttpClient client,
+        Uri uri,
+        RemoteZipOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
-        var currentOptions = (options ?? new RemoteZipOptions()).WithTailSize(RemoteZipOptions.DefaultTailSize);
+        var currentOptions = options ?? RemoteZipOptions.Default;
+
+        if (currentOptions.TailSize <= 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(options),
+                currentOptions.TailSize,
+                "TailSize must be greater than zero.");
+        }
 
         var (stream, file) = await HttpRangeStream.CreateAsync(
             client, uri, currentOptions, cancellationToken).ConfigureAwait(false);
@@ -61,10 +69,7 @@ internal static class AdaptiveTailReader
 
             while (currentOptions.TailSize < MaximumTailSize)
             {
-                var nextTailSize = currentOptions.TailSize == RemoteZipOptions.DefaultTailSize
-                    ? ExpandedTailSize
-                    : MaximumTailSize;
-
+                var nextTailSize = GetNextTailSize(currentOptions.TailSize);
                 currentOptions = currentOptions.WithTailSize(nextTailSize);
 
                 if (bufferStart >= 0)
@@ -102,7 +107,18 @@ internal static class AdaptiveTailReader
         }
 
         throw new InvalidDataException(
-            "The ZIP64 End of Central Directory record does not fit within the maximum 4 MiB archive tail.");
+            $"The ZIP64 End of Central Directory record does not fit within the maximum {MaximumTailSize / (1024 * 1024)} MiB archive tail.");
+    }
+
+    private static int GetNextTailSize(int currentTailSize)
+    {
+        if (currentTailSize < RemoteZipOptions.DefaultTailSize)
+            return RemoteZipOptions.DefaultTailSize;
+
+        if (currentTailSize < ExpandedTailSize)
+            return ExpandedTailSize;
+
+        return MaximumTailSize;
     }
 
     private static async Task<(byte[] Buffer, long Start)> ExpandKnownRangeAsync(
@@ -142,17 +158,42 @@ internal static class AdaptiveTailReader
         if (eocdOffset < 0)
             throw new InvalidDataException("A valid End of Central Directory record was not found.");
 
+        var eocd = ZipEndOfCentralDirectory.Parse(buffer.Slice(eocdOffset));
+        var requiresZip64 =
+            eocd.DiskNumber == ushort.MaxValue ||
+            eocd.CdStartDisk == ushort.MaxValue ||
+            eocd.EntriesOnDisk == ushort.MaxValue ||
+            eocd.EntriesTotal == ushort.MaxValue ||
+            eocd.SizeOfCD == uint.MaxValue ||
+            eocd.OffsetOfCD == uint.MaxValue;
+
         // If there are fewer than Zip64LocatorSize (20) bytes before the EOCD in the buffer,
         // a ZIP64 End of Central Directory Locator cannot precede it (e.g., a tiny non-ZIP64 archive),
         // so treat the EOCD as a complete standard ZIP32 record.
         var locatorOffset = eocdOffset - Zip64LocatorSize;
         if (locatorOffset < 0)
-            return true;
+        {
+            if (!requiresZip64)
+                return true;
 
-        var locatorSignature = BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(locatorOffset, sizeof(uint)));
+            if (bufferStart == 0)
+                throw new InvalidDataException(
+                    "The EOCD declares ZIP64 sentinel values, but the ZIP64 End of Central Directory Locator is missing.");
+
+            return false;
+        }
+
+        var locatorSignature = BinaryPrimitives.ReadUInt32LittleEndian(
+            buffer.Slice(locatorOffset, sizeof(uint)));
 
         if (locatorSignature != Zip64LocatorSignature)
+        {
+            if (requiresZip64)
+                throw new InvalidDataException(
+                    "The EOCD declares ZIP64 sentinel values, but the ZIP64 End of Central Directory Locator is missing or invalid.");
+
             return true;
+        }
 
         var locator = Zip64EndOfCentralDirectoryLocator.Parse(buffer.Slice(locatorOffset, Zip64LocatorSize));
         var zip64Offset = locator.Zip64EocdOffset;

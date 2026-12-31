@@ -6,6 +6,10 @@ namespace ZipStream;
 /// Represents the metadata stored in one Central Directory File Header.
 /// Variable-length fields are retained as owned byte arrays.
 /// </summary>
+/// <remarks>
+/// A <see langword="default"/>-constructed instance does not represent a valid entry;
+/// always construct instances via the parameterized constructor.
+/// </remarks>
 internal readonly struct CentralDirectoryEntry
 {
     private readonly byte[]? _fileNameBytes;
@@ -82,9 +86,9 @@ internal readonly struct CentralDirectoryEntry
     /// This property is not cached and allocates a new <see cref="string"/> on each access.
     /// Store the returned value in a local variable if you need to read it multiple times.
     /// </remarks>
-    internal string FileName => _fileNameBytes is { Length: > 0 }
-        ? Encoding.UTF8.GetString(_fileNameBytes)
-        : string.Empty;
+    internal string DecodeFileName() => _fileNameBytes is { Length: > 0 }
+            ? Encoding.UTF8.GetString(_fileNameBytes)
+            : string.Empty;
 
     internal ReadOnlyMemory<byte> FileNameBytes => _fileNameBytes;
     internal ReadOnlyMemory<byte> ExtraField => _extraField;

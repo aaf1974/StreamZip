@@ -115,15 +115,30 @@ internal sealed class EndOfCentralDirectoryLocator
         return result;
     }
 
+    /// <summary>
+    /// Locates and parses the End of Central Directory record from a remote ZIP archive
+    /// using default <see cref="RemoteZipOptions"/>.
+    /// </summary>
+    internal static Task<EocdResult> LocateAsync(
+        HttpClient client,
+        Uri uri,
+        CancellationToken cancellationToken = default) =>
+        LocateAsync(client, uri, options: null, cancellationToken);
+
+    /// <summary>
+    /// Locates and parses the End of Central Directory record from a remote ZIP archive
+    /// using the specified <paramref name="options"/>.
+    /// </summary>
     internal static async Task<EocdResult> LocateAsync(
         HttpClient client,
         Uri uri,
+        RemoteZipOptions? options,
         CancellationToken cancellationToken = default)
     {
         var buffer = await AdaptiveTailReader.ReadAsync(
             client,
             uri,
-            null,
+            options,
             cancellationToken).ConfigureAwait(false);
 
         return Locate(buffer);

@@ -1,6 +1,7 @@
 
 using System.Net;
 using System.Net.Http.Headers;
+using ZipStream.Testing;
 using ZipStream.Tests.TestData;
 using ZipStream.Tests.TestInfrastructure.Http;
 
@@ -272,6 +273,37 @@ public sealed class HttpRangeStreamReadRangeAsyncTests
         Assert.Equal(typeof(HttpRangeStream).FullName, exception.ObjectName);
         Assert.Equal(1, handler.CallCount);
     }
+
+    [Fact(DisplayName = "ReadAsync throws IOException when the HTTP range response body ends prematurely")]
+    public async Task ReadAsync_ThrowsIOException_WhenResponseBodyIsTruncated()
+    {
+        // Arrange
+        var fullArchive = new byte[256 * 1024];
+        Random.Shared.NextBytes(fullArchive);
+
+        var handler = new StubZipServer(fullArchive);
+        using var client = new HttpClient(handler);
+
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client,
+            TestFiles.FileUri,
+            new RemoteZipOptions
+            {
+                TailSize = 64 * 1024,
+                MaxRetries = 0
+            });
+
+        handler.SimulateRangeResponseTruncation(bytesToServe: 1024);
+
+        // Act / Assert
+        await using (stream)
+        {
+            var buffer = new byte[64 * 1024];
+            await Assert.ThrowsAnyAsync<IOException>(() =>
+                stream.ReadAsync(buffer).AsTask());
+        }
+    }
+
 
     private static Task<(HttpRangeStream Stream, IRemoteFile File)>
         CreateInitializedStreamAsync(HttpClient client) =>

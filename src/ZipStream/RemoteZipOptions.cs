@@ -24,6 +24,13 @@ public sealed class RemoteZipOptions
     /// <summary>Gets the maximum permitted fallback buffer size (greater than zero and no greater than <see cref="int.MaxValue"/>). Defaults to 1 GiB.</summary>
     public long MaxBufferLength { get; init; } = 1_073_741_824;
 
+    /// <summary>
+    /// Creates a copy of the current options with <see cref="TailSize"/> set to <paramref name="tailSize"/>.
+    /// </summary>
+    /// <remarks>
+    /// Preserves all other options (<see cref="ReadTimeout"/>, <see cref="MaxRetries"/>,
+    /// <see cref="MaxBufferLength"/>); only <see cref="TailSize"/> is overridden.
+    /// </remarks>
     internal RemoteZipOptions WithTailSize(int tailSize) => new()
     {
         TailSize = tailSize,
@@ -31,4 +38,7 @@ public sealed class RemoteZipOptions
         MaxRetries = MaxRetries,
         MaxBufferLength = MaxBufferLength
     };
+
+    /// <summary>Gets a shared default instance of <see cref="RemoteZipOptions"/>.</summary>
+    internal static RemoteZipOptions Default { get; } = new();
 }

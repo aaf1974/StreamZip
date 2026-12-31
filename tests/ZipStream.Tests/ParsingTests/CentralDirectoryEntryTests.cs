@@ -4,7 +4,7 @@ namespace ZipStream.Tests;
 
 public sealed class CentralDirectoryEntryTests
 {
-    [Theory(DisplayName = "FileName decodes non-ASCII names as UTF-8 regardless of the UTF-8 flag")]
+    [Theory(DisplayName = "DecodeFileName decodes non-ASCII names as UTF-8 regardless of the UTF-8 flag")]
     [InlineData(0x0000)]
     [InlineData(0x0800)]
     public void FileName_ReturnsUtf8Name_RegardlessOfUtf8Flag(ushort flags)
@@ -35,7 +35,7 @@ public sealed class CentralDirectoryEntryTests
             comment: Array.Empty<byte>());
 
         // Act
-        var actualName = entry.FileName;
+        var actualName = entry.DecodeFileName();
 
         // Assert
         Assert.Equal(expectedName, actualName);

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Http.Headers;
+using ZipStream.Testing;
 using ZipStream.Tests.TestData;
 using ZipStream.Tests.TestInfrastructure;
 
@@ -129,6 +130,36 @@ public sealed class AdaptiveTailReaderTests
         Assert.Equal(512 * 1024, buffer.Length);
         Assert.Equal(new[] { "bytes=-131072", "bytes=-524288" }, handler.RangeHeaders);
         Assert.Equal(131072L + 512 * 1024, handler.BytesServed);
+    }
+
+    [Fact(DisplayName = "ReadAsync uses custom initial TailSize and expands to DefaultTailSize when needed")]
+    public async Task ReadAsync_UsesCustomTailSize_WhenOptionsProvided()
+    {
+        // Arrange
+        const int customTailSize = 65_557;
+        const int extensibleDataLength = 70_000;
+        const int prefixLength = 100_000;
+
+        var archive = CreateZip64Archive(prefixLength, extensibleDataLength);
+        var handler = new StubZipServer(archive);
+        using var client = new HttpClient(handler);
+        var options = new RemoteZipOptions { TailSize = customTailSize };
+
+        // Act
+        var tail = await AdaptiveTailReader.ReadAsync(
+            client,
+            new Uri("https://example.test"),
+            options);
+
+        // Assert
+        Assert.Equal(2, handler.HeaderLog.Count);
+        Assert.Equal($"bytes=-{customTailSize}", handler.HeaderLog[0].Range);
+
+        var expectedTailLength = archive.Length - prefixLength;
+        Assert.Equal(RemoteZipOptions.DefaultTailSize, tail.Length);
+        Assert.Equal(
+            archive.AsSpan(prefixLength, expectedTailLength).ToArray(),
+            tail.AsSpan(tail.Length - expectedTailLength, expectedTailLength).ToArray());
     }
 
     private static byte[] CreateOrdinaryArchive(int commentLength)

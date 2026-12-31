@@ -31,8 +31,8 @@ Transport → Structure Parser → `ZipEntryStream` → Public API.
 
 | Document | Purpose | Version / Status |
 |---|---|---|
-| [`spec.md`](docs/internal/project-doc/spec.md) | Contract: API surface, invariants, semantics | v2.0 (Iteration 4) |
-| [`constraints.md`](docs/internal/project-doc/constraints.md) | Constraints: what is excluded and why | v2.0 (Iteration 4) |
+| [`spec.md`](docs/internal/project-doc/spec.md) | Contract: API surface, invariants, semantics | v2.2 (Iteration 4) |
+| [`constraints.md`](docs/internal/project-doc/constraints.md) | Constraints: what is excluded and why | v2.2 (Iteration 4) |
 | [`conventions.md`](docs/internal/project-doc/conventions.md) | Code & test rules (AAA, `DisplayName`, `[Theory]`, `TestTraits`) | v1.0 |
 | [`roadmap.md`](docs/internal/project-doc/roadmap.md) | Execution plan: 10 vertical iterations + 2.5 | v4.0 |
 | [`research-v3.1.md`](docs/internal/project-doc/research-v3.1.md) | Research: architectural rationale | v3.1 |

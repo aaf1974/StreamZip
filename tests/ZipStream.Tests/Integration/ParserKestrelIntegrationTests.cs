@@ -16,7 +16,7 @@ public sealed class ParserKestrelIntegrationTests
         string fixtureName)
     {
         // Arrange
-        var manifest = await ReadArchiveManifestAsync(fixtureName);
+        var manifest = GetArchiveManifest(fixtureName);
         var archive = await File.ReadAllBytesAsync(
             Path.Combine(AppContext.BaseDirectory, "Fixtures", fixtureName));
 
@@ -64,7 +64,7 @@ public sealed class ParserKestrelIntegrationTests
                     stream,
                     entry);
 
-                Assert.Equal(expected.Name, entry.FileName);
+                Assert.Equal(expected.Name, entry.DecodeFileName());
                 Assert.Equal(expected.Method, entry.Method);
                 Assert.Equal(expected.Crc32, entry.Crc32);
                 Assert.Equal(expected.CompressedSize, entry.CompressedSize);
@@ -85,7 +85,7 @@ public sealed class ParserKestrelIntegrationTests
         // Arrange
         const string fixtureName = "zip64-synthetic.zip";
 
-        var manifest = await ReadArchiveManifestAsync(fixtureName);
+        var manifest = GetArchiveManifest(fixtureName);
         var archive = await File.ReadAllBytesAsync(
             Path.Combine(AppContext.BaseDirectory, "Fixtures", fixtureName));
 
@@ -101,21 +101,25 @@ public sealed class ParserKestrelIntegrationTests
         {
             // Act
             var tail = stream.InitialRangeCache;
-            var eocdOffset = EndOfCentralDirectoryLocator.FindEocdSignature(
-                tail.Span);
+            var eocdOffset = EndOfCentralDirectoryLocator.FindEocdSignature(tail.Span);
 
             Assert.True(eocdOffset >= 0, "EOCD was not found.");
 
             var locatorOffset = eocdOffset - 20;
+            Assert.True(locatorOffset >= 0, "ZIP64 EOCD Locator is missing.");
 
-            var locator = Zip64EndOfCentralDirectoryLocator.Parse(
-                tail.Span[locatorOffset..]);
+            var locator = Zip64EndOfCentralDirectoryLocator.Parse(tail.Span.Slice(locatorOffset, 20));
 
-            var zip64Offset = checked(
-                (int)(locator.Zip64EocdOffset - (ulong)stream.InitialRangeStart));
+            Assert.True(stream.InitialRangeStart >= 0,
+                "Content-Range must be exposed so InitialRangeStart is known.");
 
-            var zip64Eocd = Zip64EndOfCentralDirectory.Parse(
-                tail.Span[zip64Offset..]);
+            var initialRangeStart = (ulong)stream.InitialRangeStart;
+            Assert.True(locator.Zip64EocdOffset >= initialRangeStart,
+                "ZIP64 EOCD offset precedes the initial suffix range.");
+
+            var zip64Offset = checked((int)(locator.Zip64EocdOffset - initialRangeStart));
+
+            var zip64Eocd = Zip64EndOfCentralDirectory.Parse(tail.Span[zip64Offset..]);
 
             var entries = await CentralDirectoryReader.ReadAsync(
                 stream,
@@ -136,59 +140,65 @@ public sealed class ParserKestrelIntegrationTests
 
             var expected = Assert.Single(manifest.Entries);
 
-            Assert.Equal(expected.Name, entry.FileName);
+            Assert.Equal(expected.Name, entry.DecodeFileName());
             Assert.Equal(expected.UncompressedSize, checked((long)zip64Extra.UncompressedSize));
             Assert.Equal(expected.CompressedSize, checked((long)zip64Extra.CompressedSize));
             Assert.Equal(expected.LocalHeaderOffset, checked((long)zip64Extra.LocalHeaderOffset));
         }
     }
 
-    private static async Task<ArchiveManifest> ReadArchiveManifestAsync(
-        string fixtureName)
+    private static readonly Lazy<IReadOnlyDictionary<string, ArchiveManifest>> CachedManifests =
+        new(LoadManifests);
+
+    private static IReadOnlyDictionary<string, ArchiveManifest> LoadManifests()
     {
         var manifestPath = Path.Combine(
             AppContext.BaseDirectory,
             "Fixtures",
             "manifest.json");
 
-        using var document = JsonDocument.Parse(
-            await File.ReadAllTextAsync(manifestPath));
+        using var document = JsonDocument.Parse(File.ReadAllBytes(manifestPath));
 
-        var archive = document.RootElement
+        return document.RootElement
             .GetProperty("archives")
             .EnumerateArray()
-            .Single(item =>
-                item.GetProperty("file").GetString() == fixtureName);
+            .ToDictionary(
+                archive => archive.GetProperty("file").GetString()!,
+                archive =>
+                {
+                    var entries = archive.GetProperty("entries")
+                        .EnumerateArray()
+                        .Select(entry => new EntryManifest(
+                            Name: entry.GetProperty("name").GetString()!,
+                            Method: GetCompressionMethodCode(
+                                entry.GetProperty("method").GetString()!),
+                            DataOffset: entry.GetProperty("DataOffset").GetInt64(),
+                            CompressedSize: entry.GetProperty("CompressedSize").GetInt64(),
+                            UncompressedSize: entry.GetProperty("UncompressedSize").GetInt64(),
+                            Crc32: ParseCrc32(entry.GetProperty("Crc32").GetString()!),
+                            LocalHeaderOffset: entry.GetProperty("LocalHeaderOffset").GetInt64()))
+                        .ToArray();
 
-        var entries = archive.GetProperty("entries")
-            .EnumerateArray()
-            .Select(entry => new EntryManifest(
-                Name: entry.GetProperty("name").GetString()!,
-                Method: GetCompressionMethodCode(
-                    entry.GetProperty("method").GetString()!),
-                DataOffset: entry.GetProperty("DataOffset").GetInt64(),
-                CompressedSize: entry.GetProperty("CompressedSize").GetInt64(),
-                UncompressedSize: entry.GetProperty("UncompressedSize").GetInt64(),
-                Crc32: ParseCrc32(entry.GetProperty("Crc32").GetString()!),
-                LocalHeaderOffset: entry.GetProperty("LocalHeaderOffset").GetInt64()))
-            .ToArray();
-
-        return new ArchiveManifest(
-            ArchiveSize: archive.GetProperty("archive_size").GetInt64(),
-            OffsetOfCD: archive.GetProperty("OffsetOfCD").GetUInt32(),
-            SizeOfCD: archive.GetProperty("SizeOfCD").GetUInt32(),
-            CommentLength: archive.TryGetProperty(
-                "comment_length",
-                out var commentLength)
-                    ? commentLength.GetUInt16()
-                    : (ushort)0,
-            Zip64EndOfCentralDirectoryOffset: archive.TryGetProperty(
-                "Zip64EndOfCentralDirectoryOffset",
-                out var zip64Offset)
-                    ? zip64Offset.GetUInt64()
-                    : null,
-            Entries: entries);
+                    return new ArchiveManifest(
+                        ArchiveSize: archive.GetProperty("archive_size").GetInt64(),
+                        OffsetOfCD: archive.GetProperty("OffsetOfCD").GetUInt32(),
+                        SizeOfCD: archive.GetProperty("SizeOfCD").GetUInt32(),
+                        CommentLength: archive.TryGetProperty(
+                            "comment_length",
+                            out var commentLength)
+                                ? commentLength.GetUInt16()
+                                : (ushort)0,
+                        Zip64EndOfCentralDirectoryOffset: archive.TryGetProperty(
+                            "Zip64EndOfCentralDirectoryOffset",
+                            out var zip64Offset)
+                                ? zip64Offset.GetUInt64()
+                                : null,
+                        Entries: entries);
+                },
+                StringComparer.Ordinal);
     }
+
+    private static ArchiveManifest GetArchiveManifest(string fixtureName) => CachedManifests.Value[fixtureName];
 
     private static ushort GetCompressionMethodCode(string method) => method switch
     {

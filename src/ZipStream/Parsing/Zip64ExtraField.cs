@@ -55,34 +55,34 @@ internal readonly struct Zip64ExtraField
         var localHeaderOffset = (ulong)entry.LocalHeaderOffset;
         var diskStart = (uint)entry.DiskStart;
 
-        if (!requiresUncompressedSize &&
-            !requiresCompressedSize &&
-            !requiresLocalHeaderOffset &&
-            !requiresDiskStart)
+        if (requiresUncompressedSize ||
+            requiresCompressedSize ||
+            requiresLocalHeaderOffset ||
+            requiresDiskStart)
         {
-            return new Zip64ExtraField(
-                uncompressedSize,
-                compressedSize,
-                localHeaderOffset,
-                diskStart);
+            var extraField = entry.ExtraField.Span;
+            var zip64Data = FindZip64Data(extraField);
+
+            var offset = 0;
+
+            if (requiresUncompressedSize)
+                uncompressedSize = ReadUInt64(zip64Data, ref offset);
+
+            if (requiresCompressedSize)
+                compressedSize = ReadUInt64(zip64Data, ref offset);
+
+            if (requiresLocalHeaderOffset)
+                localHeaderOffset = ReadUInt64(zip64Data, ref offset);
+
+            if (requiresDiskStart)
+                diskStart = ReadUInt32(zip64Data, ref offset);
         }
 
-        var extraField = entry.ExtraField.Span;
-        var zip64Data = FindZip64Data(extraField);
-
-        var offset = 0;
-
-        if (requiresUncompressedSize)
-            uncompressedSize = ReadUInt64(zip64Data, ref offset);
-
-        if (requiresCompressedSize)
-            compressedSize = ReadUInt64(zip64Data, ref offset);
-
-        if (requiresLocalHeaderOffset)
-            localHeaderOffset = ReadUInt64(zip64Data, ref offset);
-
-        if (requiresDiskStart)
-            diskStart = ReadUInt32(zip64Data, ref offset);
+        if (diskStart != 0)
+        {
+            throw new InvalidDataException(
+                "Multi-disk ZIP archives are not supported: diskStart must be 0.");
+        }
 
         return new Zip64ExtraField(
             uncompressedSize,

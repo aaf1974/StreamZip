@@ -21,6 +21,7 @@ internal readonly struct Zip64EndOfCentralDirectory
     // ZIP64 End of Central Directory Record field offsets (PKWARE APPNOTE.TXT 4.3.14)
     private const int SignatureOffset = 0;
     private const int SizeOfZip64EocdOffset = 4;
+    private const int SizeFieldEndOffset = 12;
     private const int VersionMadeByOffset = 12;
     private const int VersionNeededOffset = 14;
     private const int DiskNumberOffset = 16;
@@ -110,11 +111,14 @@ internal readonly struct Zip64EndOfCentralDirectory
             throw new InvalidDataException("The ZIP64 EOCD record size is smaller than the fixed-size fields.");
 
         // Size excludes the signature and the size field (12 bytes).
-        if (sizeOfZip64Eocd > (ulong)(buffer.Length - VersionMadeByOffset))
+        if (sizeOfZip64Eocd > (ulong)(buffer.Length - SizeFieldEndOffset))
             throw new InvalidDataException("The ZIP64 EOCD record extends beyond the supplied buffer.");
 
         if (sizeOfZip64Eocd - MinimumSizeAfterSizeField > int.MaxValue)
-            throw new InvalidDataException();
+        {
+            throw new InvalidDataException(
+                $"The ZIP64 EOCD extensible data sector size ({sizeOfZip64Eocd - MinimumSizeAfterSizeField} bytes) exceeds the supported limit of {int.MaxValue} bytes.");
+        }
 
         var extensibleDataLength = checked((int)(sizeOfZip64Eocd - MinimumSizeAfterSizeField));
 

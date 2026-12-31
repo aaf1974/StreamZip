@@ -32,6 +32,12 @@ internal static class LocalFileHeaderReader
     {
         ArgumentNullException.ThrowIfNull(stream);
 
+        if (stream.KnownLength is { } knownLength
+            && (long)centralDirectoryEntry.LocalHeaderOffset + FixedHeaderSize > knownLength)
+        {
+            throw new InvalidDataException("The Local File Header offset points outside the archive.");
+        }
+
         var localHeader = new byte[FixedHeaderSize];
 
         await stream.ReadRangeAsync(

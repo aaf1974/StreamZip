@@ -89,6 +89,21 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             : new ReadOnlyMemory<byte>(_fallbackBuffer, 0, _fallbackLength);
 
     /// <summary>
+    /// Gets the total length of the remote file in bytes when known (for example,
+    /// from a <c>200 OK</c> fallback download or a complete <c>Content-Length</c> header),
+    /// or <see langword="null"/> when the transport operates in range-only mode without
+    /// knowing the total file size up front.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="Stream.Length"/>, which throws <see cref="NotSupportedException"/>
+    /// because this stream is non-seekable, this property safely exposes the known bound
+    /// for internal range validation without performing I/O.
+    /// </remarks>
+    internal long? KnownLength => Volatile.Read(ref _fallbackBuffer) is not null
+        ? Volatile.Read(ref _fallbackLength)
+        : _length;
+
+    /// <summary>
     /// Creates and initializes a remote stream using the initial suffix Range request.
     /// The response body is retained as the initial suffix buffer. Content-Range is optional
     /// on the initial 206 response: if omitted (for example, because of CORS), the body is
@@ -899,9 +914,12 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// Unlike <see cref="ReadAsync(Memory{byte}, CancellationToken)"/>, which clamps reads to
-    /// <see cref="Length"/> and returns <c>0</c> at end-of-file, this method enforces exact-length
-    /// semantics: if the stream length is known and the requested range extends beyond it, or if
-    /// the server returns fewer bytes than requested, an <see cref="InvalidDataException"/> is thrown.
+    /// <see cref="Length"/>, returns <c>0</c> at end-of-file, and surfaces body truncation as an
+    /// <see cref="IOException"/>, this method enforces exact-length semantics for ZIP structure parsing:
+    /// if the requested range extends beyond the known stream length or if the response body ends before
+    /// filling <paramref name="destination"/>, an <see cref="InvalidDataException"/> is thrown.
+    /// Other transient or fatal transport failures (<see cref="IOException"/>, <see cref="HttpRequestException"/>)
+    /// are propagated as-is after retries are exhausted.
     /// </remarks>
     internal async ValueTask ReadRangeAsync(long from, Memory<byte> destination, CancellationToken cancellationToken = default)
     {
@@ -914,16 +932,13 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
         if (destination.Length == 0)
             return;
 
-        var fallbackBuffer = Volatile.Read(ref _fallbackBuffer);
-        long? knownLength = fallbackBuffer is not null
-            ? Volatile.Read(ref _fallbackLength)
-            : _length;
-
-        if (knownLength is { } length && (from > length || destination.Length > length - from))
+        if (KnownLength is { } length && (from > length || destination.Length > length - from))
         {
-            throw new InvalidDataException("The requested range extends beyond the remote file length.");
+            throw new InvalidDataException(
+                $"The requested range bytes {from}-{from + destination.Length - 1} ({destination.Length} bytes) extends beyond the remote file length ({length}).");
         }
 
+        var fallbackBuffer = Volatile.Read(ref _fallbackBuffer);
         if (fallbackBuffer is not null)
         {
             fallbackBuffer.AsMemory(
