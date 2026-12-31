@@ -89,6 +89,21 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             : new ReadOnlyMemory<byte>(_fallbackBuffer, 0, _fallbackLength);
 
     /// <summary>
+    /// Gets the total length of the remote file in bytes when known (for example,
+    /// from a <c>200 OK</c> fallback download or a complete <c>Content-Length</c> header),
+    /// or <see langword="null"/> when the transport operates in range-only mode without
+    /// knowing the total file size up front.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="Stream.Length"/>, which throws <see cref="NotSupportedException"/>
+    /// because this stream is non-seekable, this property safely exposes the known bound
+    /// for internal range validation without performing I/O.
+    /// </remarks>
+    internal long? KnownLength => Volatile.Read(ref _fallbackBuffer) is not null
+        ? Volatile.Read(ref _fallbackLength)
+        : _length;
+
+    /// <summary>
     /// Creates and initializes a remote stream using the initial suffix Range request.
     /// The response body is retained as the initial suffix buffer. Content-Range is optional
     /// on the initial 206 response: if omitted (for example, because of CORS), the body is
@@ -513,6 +528,10 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     /// Exhausting MaxRetries because of ReadTimeout throws <see cref="TimeoutException"/>.
     /// </remarks>
     /// <exception cref="InvalidDataException">The server returned invalid range data or range arithmetic overflowed.</exception>
+    /// <exception cref="IOException">
+    /// A network I/O error occurred, the server returned an unexpected response, or the Range
+    /// response body ended prematurely.
+    /// </exception>
     public override async ValueTask<int> ReadAsync(
         Memory<byte> buffer,
         CancellationToken cancellationToken = default)
@@ -607,11 +626,19 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 break;
 
             var requestedTo = checked(_position + requestedCount - 1);
-            var result = await ReadRangeWithRetriesAsync(
-                buffer.Slice(totalRead, requestedCount),
-                _position,
-                requestedTo,
-                cancellationToken).ConfigureAwait(false);
+            RangeReadResult result;
+            try
+            {
+                result = await ReadRangeWithRetriesAsync(
+                    buffer.Slice(totalRead, requestedCount),
+                    _position,
+                    requestedTo,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (TruncatedRangeResponseException exception)
+            {
+                throw new IOException(exception.Message, exception);
+            }
 
             _position += result.BytesRead;
             totalRead += result.BytesRead;
@@ -744,7 +771,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
 
                     if (read == 0)
                     {
-                        throw new IOException(
+                        throw new TruncatedRangeResponseException(
                             "The Range response body ended before the requested number of bytes was read.");
                     }
 
@@ -885,6 +912,82 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     public override void Write(byte[] buffer, int offset, int count) =>
         throw new NotSupportedException();
 
+    /// <summary>
+    /// Reads the exact number of bytes required to fill <paramref name="destination"/> starting at
+    /// <paramref name="from"/> without modifying the stream's <see cref="Position"/>.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <see cref="ReadAsync(Memory{byte}, CancellationToken)"/>, which clamps reads to
+    /// <see cref="Length"/>, returns <c>0</c> at end-of-file, and surfaces body truncation as an
+    /// <see cref="IOException"/>, this method enforces exact-length semantics for ZIP structure parsing:
+    /// if the requested range extends beyond the known stream length or if the response body ends before
+    /// filling <paramref name="destination"/>, an <see cref="InvalidDataException"/> is thrown.
+    /// Other transient or fatal transport failures (<see cref="IOException"/>, <see cref="HttpRequestException"/>)
+    /// are propagated as-is after retries are exhausted.
+    /// </remarks>
+    internal async ValueTask ReadRangeAsync(long from, Memory<byte> destination, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (from < 0)
+            throw new ArgumentOutOfRangeException(nameof(from));
+
+        if (destination.Length == 0)
+            return;
+
+        if (KnownLength is { } length && (from > length || destination.Length > length - from))
+        {
+            throw new InvalidDataException(
+                $"The requested range bytes {from}-{from + destination.Length - 1} ({destination.Length} bytes) extends beyond the remote file length ({length}).");
+        }
+
+        var fallbackBuffer = Volatile.Read(ref _fallbackBuffer);
+        if (fallbackBuffer is not null)
+        {
+            fallbackBuffer.AsMemory(
+                checked((int)from),
+                destination.Length).CopyTo(destination);
+
+            return;
+        }
+
+        long to;
+
+        try
+        {
+            to = checked(from + destination.Length - 1);
+        }
+        catch (OverflowException exception)
+        {
+            throw new InvalidDataException("The requested HTTP Range end position overflowed.", exception);
+        }
+
+        RangeReadResult result;
+
+        try
+        {
+            result = await ReadRangeWithRetriesAsync(
+                destination, from, to, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TruncatedRangeResponseException exception)
+        {
+            throw new InvalidDataException(
+                $"The HTTP Range response body for bytes {from}-{to} ({destination.Length} bytes) ended before the requested number of bytes was read.",
+                exception);
+        }
+
+        var lengthHint = KnownLength is null
+            ? " The total file length is unknown, so the requested range may extend beyond the end of the archive."
+            : string.Empty;
+
+        if (result.EndOfFile || result.BytesRead != destination.Length)
+        {
+            throw new InvalidDataException(
+                $"The HTTP Range response for bytes {from}-{to} returned {result.BytesRead} bytes, but {destination.Length} bytes were requested.{lengthHint}");
+        }
+    }
+
     /// <summary>Asynchronously releases stream resources.</summary>
     /// <remarks>
     /// This method is not guaranteed to be thread-safe with respect to <see cref="ReadAsync(Memory{byte}, CancellationToken)"/>.
@@ -940,4 +1043,7 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
             }
         }
     }
+
+    private sealed class TruncatedRangeResponseException(string message)
+        : IOException(message);
 }

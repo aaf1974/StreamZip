@@ -19,4 +19,18 @@ public static class TestTraits
     public const string Area = "Area";
 
     public const string EocdLocator = "EocdLocator";
+
+    public const string Parsing = "Parsing";
+
+    public const string EocdParser = "EocdParser";
+
+    public const string Zip64EocdParser = "Zip64EocdParser";
+
+    public const string Zip64EocdLocatorParser = "Zip64EocdLocatorParser";
+
+    public const string CentralDirectoryReader = "CentralDirectoryReader";
+
+    public const string LocalFileHeaderReader = "LocalFileHeaderReader";
+
+    public const string Zip64ExtraFieldParser = "Zip64ExtraFieldParser";
 }

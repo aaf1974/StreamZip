@@ -8,27 +8,29 @@ Reading remote ZIP/ZIP64 archives via HTTP Range requests (.NET 8, BCL only).
 
 ## Status
 
-In development:
-Iteration 2.5: Transport
-**Iteration 3**: End-to-End Scenario — Reading the Tail and Locating EOCD
+The project is under active development (MVP).
+
+- [x] **Iterations 1–2.5:** HTTP Range transport, test fixture corpus, and closing the transport gate
+- [x] **Iteration 3:** End-to-end scenario — reading the archive tail and locating EOCD
+- [ ] **Iteration 4 (current):** ZIP / ZIP64 structure parser (EOCD, CD, LFH)
+- [ ] **Iterations 5–6:** Streaming reads (`ZipEntryStream`), public API, and batch reading
+- [ ] **Iterations 7–10:** Edge-case handling, benchmarks, and release
 
 ## Installation
 
-*(Coming soon)* The library will be available via NuGet once the MVP is completed.
+*(In development)* Once the MVP is complete, the library will be available as a NuGet package.
 
-## Usage
+## Usage Examples
 
-Code examples will be available in the [`samples/`](samples/) directory.
+Code samples will be placed in the [`samples/`](samples/) directory.
 
 ## Documentation
 
-*Note: Internal documentation is currently written in Russian.*
-
-- [Engineering Report v3.0](docs/internal/ai-doc/research-v3.0.md) *(in Russian)* — research and rationale.
-- [Roadmap](docs/internal/ai-doc/roadmap.md) *(in Russian)* — implementation roadmap (planning, iterations).
-- [Specification](docs/internal/ai-doc/spec.md) *(in Russian)* — contracts and invariants.
-- [Constraints](docs/internal/ai-doc/constraints.md) *(in Russian)* — what the library does not do.
-- [Iteration Log](docs/internal/ai-doc/iterations/) *(in Russian)* — decision history.
+- [Engineering Report v3.1](docs/internal/project-doc/research-v3.1.md) — research and design rationale.
+- [Roadmap](docs/internal/project-doc/roadmap.md) — implementation roadmap (planning and iterations).
+- [Specification](docs/internal/project-doc/spec.md) — contracts and invariants.
+- [Constraints](docs/internal/project-doc/constraints.md) — what the library does not do.
+- [Iteration Log](docs/internal/project-doc/iterations/) — decision history.
 
 ### Test fixtures
 

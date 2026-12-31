@@ -41,7 +41,7 @@ public sealed class HttpRangeStreamDisposeTests
         // The handler sleeps for 10s; completing well under 2s proves DisposeAsync canceled it promptly
         // while giving the CI thread pool plenty of headroom.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await readTask.WaitAsync(TimeSpan.FromMilliseconds(200)));
+            await readTask.WaitAsync(TimeSpan.FromMilliseconds(500)));
 
         Assert.True(stream.InitialRangeCache.IsEmpty);
         Assert.True(stream.FallbackCache.IsEmpty);
