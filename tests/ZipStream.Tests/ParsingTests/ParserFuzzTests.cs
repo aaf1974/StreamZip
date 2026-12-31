@@ -90,6 +90,40 @@ public sealed class ParserFuzzTests
                 0);
         }
 
+        // Periodically place a plausible ZIP64 structure at the tail so AdaptiveTailReader
+        // exercises both expansion paths and deeper ZIP64 EOCD validation in Content-Range and CORS modes.
+        if (buffer.Length >= 98 && random.Next(3) == 0)
+        {
+            var eocdOffset = buffer.Length - 22;
+            var locatorOffset = eocdOffset - 20;
+            var zip64EocdOffset = locatorOffset - 56;
+
+            // 1. Valid ZIP64 EOCD header at zip64EocdOffset (56 bytes, extensibleDataLength = 0).
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(zip64EocdOffset, 4), 0x06064B50);
+            BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(zip64EocdOffset + 4, 8), 44);
+            // Leave disk numbers / entry counts / CD offsets randomized in ~50% of cases to fuzz validation,
+            // and set valid single-disk values in the other ~50% to reach IsZip64EocdComplete == true.
+            if (random.Next(2) == 0)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(zip64EocdOffset + 16, 4), 0); // DiskNumber
+                BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(zip64EocdOffset + 20, 4), 0); // CdStartDisk
+                BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(zip64EocdOffset + 24, 8), 0); // EntriesOnDisk
+                BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(zip64EocdOffset + 32, 8), 0); // EntriesTotal
+                BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(zip64EocdOffset + 40, 8), 0); // SizeOfCD
+                BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(zip64EocdOffset + 48, 8), 0); // OffsetOfCD
+            }
+
+            // 2. ZIP64 EOCD Locator at locatorOffset (20 bytes).
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(locatorOffset, 4), 0x07064B50);
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(locatorOffset + 4, 4), 0); // DiskWithZip64Eocd
+            BinaryPrimitives.WriteUInt64LittleEndian(buffer.AsSpan(locatorOffset + 8, 8), (ulong)zip64EocdOffset);
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(locatorOffset + 16, 4), 1); // TotalDisks
+
+            // 3. EOCD at eocdOffset (22 bytes, commentLength = 0).
+            BinaryPrimitives.WriteUInt32LittleEndian(buffer.AsSpan(eocdOffset, 4), 0x06054B50);
+            BinaryPrimitives.WriteUInt16LittleEndian(buffer.AsSpan(eocdOffset + 20, 2), 0);
+        }
+
         return buffer;
     }
 
@@ -214,9 +248,10 @@ public sealed class ParserFuzzTests
             {
                 // Expected when range extends beyond buffer.Length.
             }
-            catch (IOException)
+            catch (IOException exception) when (exception is RemoteFileChangedException)
             {
-                // Expected when stream length is unknown (CORS) and server returns 200 OK / 416.
+                // Expected when Content-Range is hidden (CORS, KnownLength is null) and an
+                // out-of-bounds range causes StubZipServer to fall back to 200 OK mid-session.
             }
 
             // Central Directory reader.

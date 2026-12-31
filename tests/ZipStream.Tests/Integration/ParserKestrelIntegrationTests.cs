@@ -147,6 +147,77 @@ public sealed class ParserKestrelIntegrationTests
         }
     }
 
+    [Fact(DisplayName = "ZIP64 parser resolves ZIP64 extra field values through Kestrel when Content-Range is hidden (CORS)")]
+    public async Task ParseAsync_ReturnsExpectedZip64Values_WhenContentRangeIsHidden()
+    {
+        // Arrange
+        const string fixtureName = "zip64-synthetic.zip";
+
+        var manifest = GetArchiveManifest(fixtureName);
+        var archive = await File.ReadAllBytesAsync(
+            Path.Combine(AppContext.BaseDirectory, "Fixtures", fixtureName));
+
+        await using var server = await KestrelZipServer.StartAsync(archive);
+        server.ExposeContentRange = false;
+
+        using var client = new HttpClient();
+        var options = new RemoteZipOptions { MaxRetries = 0 };
+
+        // Act
+        var tail = await AdaptiveTailReader.ReadAsync(
+            client,
+            server.Address,
+            options);
+
+        var eocdOffset = EndOfCentralDirectoryLocator.FindEocdSignature(tail);
+        Assert.True(eocdOffset >= 0, "EOCD was not found.");
+
+        var locatorOffset = eocdOffset - 20;
+        Assert.True(locatorOffset >= 0, "ZIP64 EOCD Locator is missing.");
+
+        var locator = Zip64EndOfCentralDirectoryLocator.Parse(
+            tail.AsSpan(locatorOffset, 20));
+
+        // In CORS mode (no Content-Range), locate the ZIP64 EOCD inside the returned tail buffer.
+        var zip64Offset = checked((int)(tail.Length - (archive.LongLength - (long)locator.Zip64EocdOffset)));
+        var zip64Eocd = Zip64EndOfCentralDirectory.Parse(
+            tail.AsSpan(zip64Offset));
+
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client,
+            server.Address,
+            options);
+
+        await using (stream)
+        {
+            Assert.Equal(-1L, stream.InitialRangeStart);
+
+            var entries = await CentralDirectoryReader.ReadAsync(
+                stream,
+                zip64Eocd.OffsetOfCD,
+                zip64Eocd.SizeOfCD,
+                zip64Eocd.DiskNumber,
+                zip64Eocd.EntriesOnDisk,
+                zip64Eocd.EntriesTotal);
+
+            var entry = Assert.Single(entries);
+            var zip64Extra = Zip64ExtraField.Parse(entry);
+
+            // Assert
+            Assert.Equal(manifest.Zip64EndOfCentralDirectoryOffset, locator.Zip64EocdOffset);
+            Assert.Equal(manifest.OffsetOfCD, zip64Eocd.OffsetOfCD);
+            Assert.Equal(manifest.SizeOfCD, zip64Eocd.SizeOfCD);
+
+            var expected = Assert.Single(manifest.Entries);
+
+            Assert.Equal(expected.Name, entry.DecodeFileName());
+            Assert.Equal(expected.UncompressedSize, checked((long)zip64Extra.UncompressedSize));
+            Assert.Equal(expected.CompressedSize, checked((long)zip64Extra.CompressedSize));
+            Assert.Equal(expected.LocalHeaderOffset, checked((long)zip64Extra.LocalHeaderOffset));
+        }
+    }
+
+
     private static readonly Lazy<IReadOnlyDictionary<string, ArchiveManifest>> CachedManifests =
         new(LoadManifests);
 

@@ -196,6 +196,13 @@ internal static class AdaptiveTailReader
         }
 
         var locator = Zip64EndOfCentralDirectoryLocator.Parse(buffer.Slice(locatorOffset, Zip64LocatorSize));
+
+        if (locator.DiskWithZip64Eocd != 0 || locator.TotalDisks != 1)
+        {
+            throw new InvalidDataException(
+                "Multi-disk ZIP64 archives are not supported: locator must reference a single disk.");
+        }
+
         var zip64Offset = locator.Zip64EocdOffset;
 
         if (bufferStart >= 0)
@@ -216,10 +223,9 @@ internal static class AdaptiveTailReader
 
         // Fallback heuristic when Content-Range is unavailable (e.g., CORS responses where bufferStart < 0):
         // because the absolute file offset of buffer[0] is unknown, locator.Zip64EocdOffset cannot be
-        // mapped directly to a buffer index. Instead, scan backwards for the ZIP64 EOCD signature and
-        // require the declared record length (12 + candidateSize) to end exactly at locatorOffset.
-        // Note: matching signature bytes inside an extensible data sector is theoretically possible,
-        // though the exact boundary alignment with locatorOffset makes false positives negligible.
+        // mapped directly to a buffer index. Instead, perform an O(N) backward scan over the loaded tail
+        // for the ZIP64 EOCD signature, requiring the declared record length (12 + candidateSize) to end
+        // exactly at locatorOffset and passing full structural and single-disk validation.
         for (var candidate = locatorOffset - Zip64EocdFixedSize; candidate >= 0; candidate--)
         {
             if (BinaryPrimitives.ReadUInt32LittleEndian(buffer.Slice(candidate, sizeof(uint))) != Zip64EocdSignature)
@@ -233,7 +239,9 @@ internal static class AdaptiveTailReader
             if ((long)candidate + 12 + (long)candidateSize != locatorOffset)
                 continue;
 
-            _ = Zip64EndOfCentralDirectory.Parse(buffer.Slice(candidate, checked((int)(candidateSize + 12))));
+            var parsed = Zip64EndOfCentralDirectory.Parse(
+                buffer.Slice(candidate, checked((int)(candidateSize + 12))));
+            ValidateSingleDiskZip64Eocd(parsed);
             return true;
         }
 
@@ -271,7 +279,32 @@ internal static class AdaptiveTailReader
         if (relativeEnd > buffer.Length)
             return false;
 
-        _ = Zip64EndOfCentralDirectory.Parse(buffer.Slice(recordOffset, (int)recordLength));
+        var parsed = Zip64EndOfCentralDirectory.Parse(buffer.Slice(recordOffset, (int)recordLength));
+        ValidateSingleDiskZip64Eocd(parsed);
         return true;
+    }
+
+    private static void ValidateSingleDiskZip64Eocd(Zip64EndOfCentralDirectory zip64Eocd)
+    {
+        if (zip64Eocd.DiskNumber != 0 || zip64Eocd.CdStartDisk != 0)
+        {
+            throw new InvalidDataException(
+                "Multi-disk ZIP64 archives are not supported: disk numbers must be 0.");
+        }
+
+        if (zip64Eocd.EntriesOnDisk != zip64Eocd.EntriesTotal)
+        {
+            throw new InvalidDataException(
+                "Multi-disk ZIP64 archives are not supported: entriesOnDisk must equal entriesTotal.");
+        }
+
+        if (zip64Eocd.OffsetOfCD > long.MaxValue
+            || zip64Eocd.SizeOfCD > long.MaxValue
+            || zip64Eocd.OffsetOfCD + zip64Eocd.SizeOfCD < zip64Eocd.OffsetOfCD
+            || zip64Eocd.OffsetOfCD + zip64Eocd.SizeOfCD > long.MaxValue)
+        {
+            throw new InvalidDataException(
+                "The ZIP64 Central Directory range is outside the supported file offset boundaries.");
+        }
     }
 }

@@ -83,7 +83,7 @@ internal readonly struct CentralDirectoryEntry
     /// Decodes the raw file name bytes as UTF-8.
     /// </summary>
     /// <remarks>
-    /// This property is not cached and allocates a new <see cref="string"/> on each access.
+    /// This method is not cached and allocates a new <see cref="string"/> on each access.
     /// Store the returned value in a local variable if you need to read it multiple times.
     /// </remarks>
     internal string DecodeFileName() => _fileNameBytes is { Length: > 0 }

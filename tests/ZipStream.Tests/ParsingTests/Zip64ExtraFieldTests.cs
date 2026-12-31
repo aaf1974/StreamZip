@@ -168,6 +168,33 @@ public sealed class Zip64ExtraFieldTests
         Assert.Contains("Multi-disk", exception.Message);
     }
 
+    [Fact(DisplayName = "Parse resolves DiskStart to 0 when CD diskStart is 0xFFFF and ZIP64 extra field specifies 0")]
+    public void Parse_ReturnsDiskStartZero_WhenZip64DiskStartIsZero()
+    {
+        // Arrange
+        var zip64Values = new List<byte>();
+        WriteUInt32(zip64Values, 0u);
+
+        var extraField = CreateZip64ExtraField(zip64Values.ToArray());
+
+        var entry = CreateEntry(
+            uncompressedSize: 100,
+            compressedSize: 200,
+            localHeaderOffset: 300,
+            diskStart: ushort.MaxValue,
+            extraField);
+
+        // Act
+        var actual = Zip64ExtraField.Parse(entry);
+
+        // Assert
+        Assert.Equal(100ul, actual.UncompressedSize);
+        Assert.Equal(200ul, actual.CompressedSize);
+        Assert.Equal(300ul, actual.LocalHeaderOffset);
+        Assert.Equal(0u, actual.DiskStart);
+    }
+
+
     private static CentralDirectoryEntry CreateEntry(
         uint uncompressedSize,
         uint compressedSize,

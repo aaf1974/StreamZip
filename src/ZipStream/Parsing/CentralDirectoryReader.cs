@@ -144,6 +144,7 @@ internal static class CentralDirectoryReader
                     chunk.AsMemory(0, chunkLength),
                     cancellationToken).ConfigureAwait(false);
 
+                // Enforce the logical MaximumPendingSize limit rather than the rented bucket length (pending.Length >= MaximumPendingSize)
                 if (pendingCount + chunkLength > MaximumPendingSize)
                     throw new InvalidDataException("The Central Directory record exceeds the maximum supported record size.");
 
@@ -178,6 +179,18 @@ internal static class CentralDirectoryReader
         }
     }
 
+    /// <summary>
+    /// Parses a complete Central Directory buffer into a list of entries.
+    /// </summary>
+    /// <param name="buffer">The contiguous buffer containing the entire Central Directory.</param>
+    /// <returns>The parsed Central Directory entries.</returns>
+    /// <exception cref="InvalidDataException">
+    /// The buffer contains malformed, unsupported, or truncated Central Directory records.
+    /// </exception>
+    /// <remarks>
+    /// Intended primarily for unit and fuzz testing; the production remote-reading path uses
+    /// <see cref="ReadAsync"/>.
+    /// </remarks>
     internal static IReadOnlyList<CentralDirectoryEntry> ParseBuffer(ReadOnlySpan<byte> buffer)
     {
         if (buffer.Length == 0)
@@ -233,7 +246,7 @@ internal static class CentralDirectoryReader
             var extraFieldLength = BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(ExtraFieldLengthOffset));
             var commentLength = BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(CommentLengthOffset));
 
-            var recordLength = 
+            var recordLength =
                 FixedRecordSize +
                 fileNameLength +
                 extraFieldLength +
@@ -260,7 +273,7 @@ internal static class CentralDirectoryReader
             var extraFieldOffset = fileNameOffset + fileNameLength;
             var commentOffset = extraFieldOffset + extraFieldLength;
 
-            entries.Add(new CentralDirectoryEntry(
+            var entry = new CentralDirectoryEntry(
                 versionMadeBy: BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(VersionMadeByOffset)),
                 versionNeeded: BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(VersionNeededOffset)),
                 flags: BinaryPrimitives.ReadUInt16LittleEndian(record.Slice(FlagsOffset)),
@@ -279,7 +292,14 @@ internal static class CentralDirectoryReader
                 localHeaderOffset: BinaryPrimitives.ReadUInt32LittleEndian(record.Slice(LocalHeaderOffsetOffset)),
                 fileNameBytes: fileNameLength == 0 ? Array.Empty<byte>() : record.Slice(fileNameOffset, fileNameLength).ToArray(),
                 extraField: extraFieldLength == 0 ? Array.Empty<byte>() : record.Slice(extraFieldOffset, extraFieldLength).ToArray(),
-                comment: commentLength == 0 ? Array.Empty<byte>() : record.Slice(commentOffset, commentLength).ToArray()));
+                comment: commentLength == 0 ? Array.Empty<byte>() : record.Slice(commentOffset, commentLength).ToArray());
+
+            if (diskStart == ushort.MaxValue)
+            {
+                _ = Zip64ExtraField.Parse(entry);
+            }
+
+            entries.Add(entry);
 
             offset += recordLength;
         }

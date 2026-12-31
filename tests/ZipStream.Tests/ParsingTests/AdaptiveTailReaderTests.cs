@@ -132,7 +132,7 @@ public sealed class AdaptiveTailReaderTests
         Assert.Equal(131072L + 512 * 1024, handler.BytesServed);
     }
 
-    [Fact(DisplayName = "ReadAsync uses custom initial TailSize and expands to DefaultTailSize when needed")]
+    [Fact(DisplayName = "ReadAsync uses custom initial TailSize and requests only missing prefix bytes on expansion")]
     public async Task ReadAsync_UsesCustomTailSize_WhenOptionsProvided()
     {
         // Arrange
@@ -148,18 +148,71 @@ public sealed class AdaptiveTailReaderTests
         // Act
         var tail = await AdaptiveTailReader.ReadAsync(
             client,
-            new Uri("https://example.test"),
+            TestFiles.FileUri,
             options);
 
         // Assert
         Assert.Equal(2, handler.HeaderLog.Count);
         Assert.Equal($"bytes=-{customTailSize}", handler.HeaderLog[0].Range);
 
+        var expectedSecondFrom = archive.Length - RemoteZipOptions.DefaultTailSize;
+        var expectedSecondTo = archive.Length - customTailSize - 1;
+        Assert.Equal($"bytes={expectedSecondFrom}-{expectedSecondTo}", handler.HeaderLog[1].Range);
+
         var expectedTailLength = archive.Length - prefixLength;
         Assert.Equal(RemoteZipOptions.DefaultTailSize, tail.Length);
         Assert.Equal(
             archive.AsSpan(prefixLength, expectedTailLength).ToArray(),
             tail.AsSpan(tail.Length - expectedTailLength, expectedTailLength).ToArray());
+    }
+
+    [Theory(DisplayName = "ReadAsync throws InvalidDataException for multi-disk ZIP64 locator or EOCD fields")]
+    [InlineData(1u, 1u, 0u, 0u, 1ul, 1ul, true)]   // Locator.DiskWithZip64Eocd != 0 (Content-Range)
+    [InlineData(0u, 2u, 0u, 0u, 1ul, 1ul, true)]   // Locator.TotalDisks != 1 (Content-Range)
+    [InlineData(0u, 1u, 1u, 0u, 1ul, 1ul, true)]   // Zip64Eocd.DiskNumber != 0 (Content-Range)
+    [InlineData(0u, 1u, 0u, 1u, 1ul, 1ul, true)]   // Zip64Eocd.CdStartDisk != 0 (Content-Range)
+    [InlineData(0u, 1u, 0u, 0u, 1ul, 2ul, true)]   // Zip64Eocd.EntriesOnDisk != EntriesTotal (Content-Range)
+    [InlineData(0u, 1u, 1u, 0u, 1ul, 1ul, false)]  // Zip64Eocd.DiskNumber != 0 (CORS heuristic)
+    [InlineData(0u, 1u, 0u, 0u, 1ul, 2ul, false)]  // Zip64Eocd.EntriesOnDisk != EntriesTotal (CORS heuristic)
+    public async Task ReadAsync_ThrowsInvalidDataException_WhenZip64DeclaresMultiDisk(
+    uint locatorDisk,
+    uint locatorTotalDisks,
+    uint zip64DiskNumber,
+    uint zip64CdStartDisk,
+    ulong entriesOnDisk,
+    ulong entriesTotal,
+    bool exposeContentRange)
+    {
+        // Arrange
+        var archive = CreateZip64Archive(prefixLength: 1024, extensibleDataLength: 0);
+
+        var eocdOffset = archive.Length - 22;
+        var locatorOffset = eocdOffset - 20;
+        var zip64Offset = locatorOffset - 56;
+
+        // Patch ZIP64 EOCD fields.
+        BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(zip64Offset + 16, 4), zip64DiskNumber);
+        BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(zip64Offset + 20, 4), zip64CdStartDisk);
+        BinaryPrimitives.WriteUInt64LittleEndian(archive.AsSpan(zip64Offset + 24, 8), entriesOnDisk);
+        BinaryPrimitives.WriteUInt64LittleEndian(archive.AsSpan(zip64Offset + 32, 8), entriesTotal);
+
+        // Patch ZIP64 Locator fields.
+        BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(locatorOffset + 4, 4), locatorDisk);
+        BinaryPrimitives.WriteUInt32LittleEndian(archive.AsSpan(locatorOffset + 16, 4), locatorTotalDisks);
+
+        var handler = new StubZipServer(archive)
+        {
+            ExposeContentRange = exposeContentRange
+        };
+        using var client = new HttpClient(handler);
+
+        // Act / Assert
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            AdaptiveTailReader.ReadAsync(
+                client,
+                new Uri("https://example.test")));
+
+        Assert.Contains("Multi-disk", exception.Message);
     }
 
     private static byte[] CreateOrdinaryArchive(int commentLength)

@@ -269,6 +269,67 @@ public sealed class CentralDirectoryReaderTests
             Assert.Contains(int.MaxValue.ToString(), exception.Message);
         }
     }
+
+    [Theory(DisplayName = "ReadAsync validates ZIP64 extra field when diskStart is 0xFFFF")]
+    [InlineData(0u, true)]
+    [InlineData(4u, false)]
+    public async Task ReadAsync_ValidatesZip64DiskStart_WhenDiskStartIsSentinel(
+    uint resolvedDiskStart,
+    bool shouldSucceed)
+    {
+        // Arrange: build a 46-byte CD record with diskStart = 0xFFFF and a 16-byte ZIP64 extra field (header 4B + headerId 2B + size 2B + diskStart 4B = 12B).
+        var extraField = new byte[8];
+        BinaryPrimitives.WriteUInt16LittleEndian(extraField.AsSpan(0, 2), 0x0001); // ZIP64 tag
+        BinaryPrimitives.WriteUInt16LittleEndian(extraField.AsSpan(2, 2), 4);      // payload size (uint diskStart)
+        BinaryPrimitives.WriteUInt32LittleEndian(extraField.AsSpan(4, 4), resolvedDiskStart);
+
+        var record = new byte[46 + extraField.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(record.AsSpan(0, 4), 0x02014B50);
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(30, 2), (ushort)extraField.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(record.AsSpan(34, 2), ushort.MaxValue);
+        extraField.CopyTo(record.AsSpan(46));
+
+        var handler = new StubZipServer(record);
+        using var client = new HttpClient(handler);
+
+        var (stream, _) = await HttpRangeStream.CreateAsync(
+            client,
+            TestFiles.FileUri,
+            RemoteZipOptions.Default);
+
+        // Act / Assert
+        await using (stream)
+        {
+            if (shouldSucceed)
+            {
+                var entries = await CentralDirectoryReader.ReadAsync(
+                    stream,
+                    offsetOfCD: 0,
+                    sizeOfCD: (ulong)record.Length,
+                    diskNumber: 0,
+                    entriesOnDisk: 1,
+                    entriesTotal: 1);
+
+                var entry = Assert.Single(entries);
+                Assert.Equal(ushort.MaxValue, entry.DiskStart);
+            }
+            else
+            {
+                var exception = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                    CentralDirectoryReader.ReadAsync(
+                        stream,
+                        offsetOfCD: 0,
+                        sizeOfCD: (ulong)record.Length,
+                        diskNumber: 0,
+                        entriesOnDisk: 1,
+                        entriesTotal: 1));
+
+                Assert.Contains("Multi-disk", exception.Message);
+            }
+        }
+    }
+
+
     private static async Task<IReadOnlyList<CentralDirectoryEntry>> ReadEntriesAsync(
         byte[] archive,
         ZipEndOfCentralDirectory eocd,

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using ZipStream.Testing;
 
 namespace ZipStream.Tests.HttpRangeStreamTests;
 
@@ -136,6 +137,29 @@ public sealed class HttpRangeStreamCreateAsyncTests
                 new RemoteZipOptions()));
         Assert.Equal(1, handler.CallCount);
     }
+
+    [Theory(DisplayName = "CreateAsync throws ArgumentOutOfRangeException when TailSize is zero or negative")]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(-1024)]
+    public async Task CreateAsync_ThrowsArgumentOutOfRangeException_WhenTailSizeIsNotPositive(
+        int invalidTailSize)
+    {
+        // Arrange
+        var handler = new StubZipServer(new byte[1024]);
+        using var client = new HttpClient(handler);
+        var options = new RemoteZipOptions { TailSize = invalidTailSize };
+
+        // Act / Assert
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            HttpRangeStream.CreateAsync(
+                client,
+                new Uri("https://example.test"),
+                options));
+
+        Assert.Equal(0, handler.Requests);
+    }
+
 
     private sealed class StubHttpMessageHandler(
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)

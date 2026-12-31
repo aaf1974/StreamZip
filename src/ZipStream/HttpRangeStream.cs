@@ -528,6 +528,10 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
     /// Exhausting MaxRetries because of ReadTimeout throws <see cref="TimeoutException"/>.
     /// </remarks>
     /// <exception cref="InvalidDataException">The server returned invalid range data or range arithmetic overflowed.</exception>
+    /// <exception cref="IOException">
+    /// A network I/O error occurred, the server returned an unexpected response, or the Range
+    /// response body ended prematurely.
+    /// </exception>
     public override async ValueTask<int> ReadAsync(
         Memory<byte> buffer,
         CancellationToken cancellationToken = default)
@@ -973,10 +977,14 @@ public sealed class HttpRangeStream : Stream, IAsyncDisposable
                 exception);
         }
 
+        var lengthHint = KnownLength is null
+            ? " The total file length is unknown, so the requested range may extend beyond the end of the archive."
+            : string.Empty;
+
         if (result.EndOfFile || result.BytesRead != destination.Length)
         {
             throw new InvalidDataException(
-                $"The HTTP Range response for bytes {from}-{to} returned {result.BytesRead} bytes, but {destination.Length} bytes were requested.");
+                $"The HTTP Range response for bytes {from}-{to} returned {result.BytesRead} bytes, but {destination.Length} bytes were requested.{lengthHint}");
         }
     }
 
