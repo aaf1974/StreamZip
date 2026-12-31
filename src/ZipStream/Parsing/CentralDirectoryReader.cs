@@ -268,4 +268,11 @@ internal static class CentralDirectoryReader
 
         return offset;
     }
+
+    internal static IReadOnlyList<CentralDirectoryEntry> ParseBufferForTests(ReadOnlySpan<byte> buffer)
+    {
+        var entries = new List<CentralDirectoryEntry>();
+        ParseBuffer(buffer, entries);
+        return entries;
+    }
 }

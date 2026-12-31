@@ -27,4 +27,8 @@ public static class TestTraits
     public const string Zip64EocdLocatorParser = "Zip64EocdLocatorParser";
 
     public const string CentralDirectoryReader = "CentralDirectoryReader";
+
+    public const string LocalFileHeaderReader = "LocalFileHeaderReader";
+
+    public const string Zip64ExtraFieldParser = "Zip64ExtraFieldParser";
 }
